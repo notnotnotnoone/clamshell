@@ -316,35 +316,74 @@ func (m *Model) resizeDrawer() {
 
 func (m Model) View() string {
 	theme := ThemeForMode(m.status.Mode)
-	var content string
-	var footer string
 
 	switch m.screen {
 	case screenWizard:
-		content = m.wizard.ViewCard(theme)
-		footer = m.wizard.FooterText()
-	case screenPrompts:
-		content = m.prompts.ViewCard(theme, false)
-		footer = m.prompts.FooterText()
-	default:
-		hero := m.renderHeroCard(theme)
-		if m.drawerAnm.Progress() > 0.01 {
-			dr := m.drawer.View(theme)
-			content = ComposeHeroAndDrawer(hero, dr, m.drawerAnm.Progress(), m.width, m.height)
-		} else {
-			content = hero
+		content := m.wizard.ViewCard(theme)
+		footer := m.wizard.FooterText()
+		if m.width < CompactMinWidth || m.height < 18 {
+			block := lipgloss.JoinVertical(lipgloss.Center, content, "", theme.FooterStyle().Render(footer))
+			return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, block)
 		}
-		footer = m.mainFooter()
-	}
+		return RenderScene(theme, m.rippleAnm.State(), content, footer, m.width, m.height)
 
-	if m.width < CompactMinWidth || m.height < 18 {
-		block := content
-		if footer != "" {
-			block = lipgloss.JoinVertical(lipgloss.Center, content, "", theme.FooterStyle().Render(footer))
+	case screenPrompts:
+		content := m.prompts.ViewCard(theme, false)
+		footer := m.prompts.FooterText()
+		if m.width < CompactMinWidth || m.height < 18 {
+			block := lipgloss.JoinVertical(lipgloss.Center, content, "", theme.FooterStyle().Render(footer))
+			return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, block)
 		}
-		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, block)
+		return RenderScene(theme, m.rippleAnm.State(), content, footer, m.width, m.height)
+
+	default:
+		footer := m.mainFooter()
+		if m.drawerAnm.Progress() <= 0.01 {
+			if m.width < CompactMinWidth || m.height < 18 {
+				block := lipgloss.JoinVertical(lipgloss.Center, m.renderHeroCard(theme), "", theme.FooterStyle().Render(footer))
+				return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, block)
+			}
+			// Borderless floating hero directly on the full-screen 5-stop gradient (zero black box!).
+			return RenderFloatingHero(theme, m.rippleAnm.State(), m.heroLines(), footer, m.width, m.height)
+		}
+		hero := m.renderHeroCard(theme)
+		dr := m.drawer.View(theme)
+		content := ComposeHeroAndDrawer(hero, dr, m.drawerAnm.Progress(), m.width, m.height)
+		if m.width < CompactMinWidth || m.height < 18 {
+			block := lipgloss.JoinVertical(lipgloss.Center, content, "", theme.FooterStyle().Render(footer))
+			return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, block)
+		}
+		return RenderScene(theme, m.rippleAnm.State(), content, footer, m.width, m.height)
 	}
-	return RenderScene(theme, m.rippleAnm.State(), content, footer, m.width, m.height)
+}
+
+func (m Model) heroLines() []HeroLine {
+	sleeping := m.status.Mode != "normal"
+	var lines []HeroLine
+	for _, l := range strings.Split(ClamshellFrame(m.lidAnm.Frame(), m.breathAnm.Phase(), sleeping), "\n") {
+		lines = append(lines, HeroLine{Text: l, Kind: "art"})
+	}
+	lines = append(lines, HeroLine{Kind: "blank"})
+	for _, l := range strings.Split(Wordmark(m.status.Mode), "\n") {
+		lines = append(lines, HeroLine{Text: l, Kind: "wordmark"})
+	}
+	lines = append(lines, HeroLine{Kind: "blank"})
+	lines = append(lines, HeroLine{Text: BatteryBar(m.status.Battery, 10), Kind: "battery"})
+	if m.status.Mode == "normal" && m.status.Hotspot == "missing" {
+		lines = append(lines, HeroLine{Kind: "blank"})
+		lines = append(lines, HeroLine{Text: "HOTSPOT NOT FOUND", Kind: "badge"})
+	}
+	lines = append(lines, HeroLine{Kind: "blank"})
+	if m.status.Mode == "normal" {
+		lines = append(lines, HeroLine{Text: "e · enter coma", Kind: "pill"})
+	} else {
+		lines = append(lines, HeroLine{Text: "t · thaw", Kind: "pill"})
+	}
+	if m.errMsg != "" {
+		lines = append(lines, HeroLine{Kind: "blank"})
+		lines = append(lines, HeroLine{Text: m.errMsg, Kind: "err"})
+	}
+	return lines
 }
 
 func (m Model) mainFooter() string {

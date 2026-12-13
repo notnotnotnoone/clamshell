@@ -79,7 +79,7 @@ func Wordmark(mode string) string {
 		return strings.Join([]string{
 			"▄███ ██   ▄██▄ █▄ ▄█ ▄███ ██ █ ████ ██   ██  ",
 			"██   ██   ██▄█ █ ▀ █ ▀██▄ ████ ██▄▄ ██   ██  ",
-			"▀███ ████ ██ █ █   █ ▀███ ██ █ ██▄▄ ████ ████",
+			"▀███ ████ ██ █ █   █ ███▀ ██ █ ██▄▄ ████ ████",
 		}, "\n")
 	}
 }
@@ -304,6 +304,184 @@ func RenderBackdrop(theme Theme, width, height int) string {
 		lines[y] = renderBackdropSpan(theme, RippleState{}, y, 0, width, width, height)
 	}
 	return strings.Join(lines, "\n")
+}
+
+// HeroLine represents a single line of the borderless floating hero rendered directly onto the gradient.
+type HeroLine struct {
+	Text string
+	Kind string // "art", "wordmark", "battery", "pill", "badge", "err", "blank"
+}
+
+func rowGradientBG(theme Theme, ripple RippleState, y, height int) RGB {
+	pos := 0.0
+	if height > 1 {
+		pos = float64(y) / float64(height-1)
+	}
+	if !ripple.Active {
+		return theme.GradientAt(pos)
+	}
+	if ripple.RadiusNorm <= 0 {
+		return AdjustBrightness(ripple.FromTheme.GradientAt(pos), ripple.Pulse*28.0)
+	}
+	if ripple.RadiusNorm > 0.35 {
+		return ripple.ToTheme.GradientAt(pos)
+	}
+	return ripple.FromTheme.GradientAt(pos)
+}
+
+func wordmarkPalette(mode string) (RGB, RGB, RGB) {
+	switch mode {
+	case "coma":
+		return RGB{0xF4, 0xF7, 0xFB}, RGB{0xD2, 0xD7, 0xE0}, RGB{0x9B, 0xA4, 0xB2}
+	case "deep-coma":
+		return RGB{0xFA, 0xEC, 0xD6}, RGB{0xDF, 0x9C, 0x68}, RGB{0xB2, 0x5E, 0x35}
+	case "critical":
+		return RGB{0xFA, 0xEE, 0xF0}, RGB{0xD6, 0x84, 0x7C}, RGB{0xB0, 0x3A, 0x48}
+	default: // Kyoto dusk
+		return RGB{0xC8, 0xDC, 0xF4}, RGB{0xF8, 0xF1, 0xE8}, RGB{0xF0, 0xA6, 0x6B}
+	}
+}
+
+func renderFloatingLine(hl HeroLine, theme Theme, bg RGB) (string, int) {
+	runes := []rune(hl.Text)
+	n := len(runes)
+	if n == 0 || hl.Kind == "blank" {
+		return "", 0
+	}
+
+	lum := 0.299*float64(bg.R) + 0.587*float64(bg.G) + 0.114*float64(bg.B)
+	var b strings.Builder
+	b.Grow(n * 28)
+
+	switch hl.Kind {
+	case "wordmark":
+		c0, c1, c2 := wordmarkPalette(theme.Mode)
+		for i, r := range runes {
+			t := 0.0
+			if n > 1 {
+				t = float64(i) / float64(n-1)
+			}
+			var fg RGB
+			if t < 0.5 {
+				fg = LerpRGB(c0, c1, t*2)
+			} else {
+				fg = LerpRGB(c1, c2, (t-0.5)*2)
+			}
+			if lum > 175 {
+				fg = AdjustBrightness(fg, -40)
+			}
+			fmt.Fprintf(&b, "\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm%c", fg.R, fg.G, fg.B, bg.R, bg.G, bg.B, r)
+		}
+		b.WriteString("\x1b[0m")
+		return b.String(), n
+
+	case "pill":
+		pillBG := parseHexRGB(string(theme.Surface))
+		pillFG := parseHexRGB(string(theme.Bright))
+		txt := "  " + hl.Text + "  "
+		fmt.Fprintf(&b, "\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm%s\x1b[0m", pillFG.R, pillFG.G, pillFG.B, pillBG.R, pillBG.G, pillBG.B, txt)
+		return b.String(), lipgloss.Width(txt)
+
+	case "badge":
+		badgeBG := parseHexRGB(string(theme.Danger))
+		badgeFG := parseHexRGB(string(theme.Bright))
+		txt := " " + hl.Text + " "
+		fmt.Fprintf(&b, "\x1b[1m\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm%s\x1b[0m", badgeFG.R, badgeFG.G, badgeFG.B, badgeBG.R, badgeBG.G, badgeBG.B, txt)
+		return b.String(), lipgloss.Width(txt)
+
+	case "err":
+		errFG := parseHexRGB(string(theme.Danger))
+		fmt.Fprintf(&b, "\x1b[1m\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm%s\x1b[0m", errFG.R, errFG.G, errFG.B, bg.R, bg.G, bg.B, hl.Text)
+		return b.String(), lipgloss.Width(hl.Text)
+
+	default: // "art", "battery"
+		fg := parseHexRGB(string(theme.Bright))
+		if hl.Kind == "art" {
+			fg = parseHexRGB(string(theme.Accent))
+		}
+		if lum > 175 {
+			fg = RGB{0x22, 0x26, 0x2E}
+		}
+		fmt.Fprintf(&b, "\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm%s\x1b[0m", fg.R, fg.G, fg.B, bg.R, bg.G, bg.B, hl.Text)
+		return b.String(), lipgloss.Width(hl.Text)
+	}
+}
+
+// RenderFloatingHero renders the hero lines directly over the full-screen 5-stop gradient with ZERO surrounding black box.
+func RenderFloatingHero(theme Theme, ripple RippleState, lines []HeroLine, footer string, width, height int) string {
+	if width <= 0 || height <= 0 {
+		return ""
+	}
+	fgH := len(lines)
+	startY := (height - fgH) / 2
+	if footer != "" && height > fgH+6 {
+		startY = (height-fgH)/2 - 1
+	}
+	if startY < 0 {
+		startY = 0
+	}
+
+	footerRow := height - 2
+	if footerRow <= startY+fgH {
+		footerRow = startY + fgH + 1
+	}
+	if footerRow >= height {
+		footerRow = height - 1
+	}
+
+	out := make([]string, height)
+	for y := 0; y < height; y++ {
+		if y >= startY && y < startY+fgH {
+			hl := lines[y-startY]
+			if hl.Kind == "blank" || hl.Text == "" {
+				out[y] = renderBackdropSpan(theme, ripple, y, 0, width, width, height)
+				continue
+			}
+			bg := rowGradientBG(theme, ripple, y, height)
+			rendered, lineW := renderFloatingLine(hl, theme, bg)
+			lineStart := (width - lineW) / 2
+			if lineStart < 0 {
+				lineStart = 0
+			}
+			lineEnd := lineStart + lineW
+			if lineEnd > width {
+				lineEnd = width
+			}
+			left := renderBackdropSpan(theme, ripple, y, 0, lineStart, width, height)
+			right := renderBackdropSpan(theme, ripple, y, lineEnd, width, width, height)
+			out[y] = left + rendered + right
+			continue
+		}
+
+		if footer != "" && y == footerRow {
+			fw := lipgloss.Width(footer)
+			fStart := (width - fw) / 2
+			if fStart < 0 {
+				fStart = 0
+			}
+			fEnd := fStart + fw
+			if fEnd > width {
+				fEnd = width
+			}
+			bg := rowGradientBG(theme, ripple, y, height)
+			lum := 0.299*float64(bg.R) + 0.587*float64(bg.G) + 0.114*float64(bg.B)
+			var fg RGB
+			if lum > 155 {
+				fg = LerpRGB(bg, RGB{0x18, 0x1C, 0x22}, 0.26)
+			} else {
+				fg = LerpRGB(bg, RGB{0xFF, 0xFF, 0xFF}, 0.24)
+			}
+			styledFooter := fmt.Sprintf("\x1b[2m\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm%s\x1b[0m",
+				fg.R, fg.G, fg.B, bg.R, bg.G, bg.B, footer)
+			left := renderBackdropSpan(theme, ripple, y, 0, fStart, width, height)
+			right := renderBackdropSpan(theme, ripple, y, fEnd, width, width, height)
+			out[y] = left + styledFooter + right
+			continue
+		}
+
+		out[y] = renderBackdropSpan(theme, ripple, y, 0, width, width, height)
+	}
+	return strings.Join(out, "\n")
 }
 
 // RenderScene composites the centered foreground block AND an optional lower whisper footer
