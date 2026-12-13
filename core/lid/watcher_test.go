@@ -1,0 +1,94 @@
+package lid
+
+import (
+	"encoding/binary"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/windows"
+)
+
+func buildSettingPayload(g windows.GUID, dataLen uint32, val uint32) []byte {
+	buf := make([]byte, 24)
+	binary.LittleEndian.PutUint32(buf[0:4], g.Data1)
+	binary.LittleEndian.PutUint16(buf[4:6], g.Data2)
+	binary.LittleEndian.PutUint16(buf[6:8], g.Data3)
+	copy(buf[8:16], g.Data4[:])
+	binary.LittleEndian.PutUint32(buf[16:20], dataLen)
+	binary.LittleEndian.PutUint32(buf[20:24], val)
+	return buf
+}
+
+func TestParsePowerSetting(t *testing.T) {
+	open, ok := ParsePowerSetting(buildSettingPayload(guidLidswitchStateChange, 4, 0))
+	if !ok || open {
+		t.Fatalf("closed lid: want (false, true), got (%v, %v)", open, ok)
+	}
+
+	open, ok = ParsePowerSetting(buildSettingPayload(guidLidswitchStateChange, 4, 1))
+	if !ok || !open {
+		t.Fatalf("open lid: want (true, true), got (%v, %v)", open, ok)
+	}
+
+	// Non-lid GUID should be ignored.
+	otherGUID := windows.GUID{Data1: 0x11111111}
+	if open, ok := ParsePowerSetting(buildSettingPayload(otherGUID, 4, 1)); ok || open {
+		t.Fatalf("other GUID: want (false, false), got (%v, %v)", open, ok)
+	}
+
+	// Short buffer.
+	if _, ok := ParsePowerSetting([]byte{1, 2, 3}); ok {
+		t.Fatal("expected false for short buffer")
+	}
+
+	// DataLength < 4.
+	if _, ok := ParsePowerSetting(buildSettingPayload(guidLidswitchStateChange, 2, 1)); ok {
+		t.Fatal("expected false for dataLen < 4")
+	}
+
+	// DataLength exceeds actual slice length.
+	if _, ok := ParsePowerSetting(buildSettingPayload(guidLidswitchStateChange, 16, 1)); ok {
+		t.Fatal("expected false when dataLen exceeds buffer")
+	}
+}
+
+func TestNewSimulated(t *testing.T) {
+	w, ch := NewSimulated()
+	defer w.Stop()
+
+	ch <- Event{Open: false}
+	ch <- Event{Open: true}
+
+	ev1 := <-w.Events()
+	if ev1.Open {
+		t.Fatal("expected closed event first")
+	}
+	ev2 := <-w.Events()
+	if !ev2.Open {
+		t.Fatal("expected open event second")
+	}
+
+	// Idempotent Stop.
+	w.Stop()
+	w.Stop()
+}
+
+func TestStartStopLifecycle(t *testing.T) {
+	w, err := Start()
+	if err != nil {
+		t.Fatalf("Start() failed: %v", err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		w.Stop()
+		w.Stop() // verify idempotent Stop
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Watcher.Stop() timed out")
+	}
+}
