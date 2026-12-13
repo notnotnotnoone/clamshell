@@ -181,7 +181,7 @@ func (t Theme) CardStyle(width int) lipgloss.Style {
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(t.Border).
 		BorderBackground(t.Surface).
-		Padding(1, 3).
+		Padding(1, 2).
 		Align(lipgloss.Center)
 }
 

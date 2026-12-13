@@ -244,6 +244,35 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmd := m.startAnim()
 				return m, cmd
 			}
+		case "g":
+			if m.opts.DemoMode != "" {
+				modes := []string{"normal", "coma", "deep-coma", "critical"}
+				next := "coma"
+				for i, mode := range modes {
+					if mode == m.status.Mode {
+						next = modes[(i+1)%len(modes)]
+						break
+					}
+				}
+				prevTheme := ThemeForMode(m.status.Mode)
+				if db, ok := m.backend.(*DemoBackend); ok {
+					db.mode = next
+				}
+				m.status = m.backend.Status()
+				m.status.Mode = next
+				if next == "normal" {
+					m.lidAnm.Open()
+				} else {
+					m.lidAnm.Close()
+				}
+				m.rippleAnm.Trigger(prevTheme, ThemeForMode(next))
+				cmdA := m.startAnim()
+				if next != "normal" {
+					cmdB := m.startBreath()
+					return m, tea.Batch(cmdA, cmdB)
+				}
+				return m, cmdA
+			}
 		case "p":
 			m.errMsg = ""
 			m.prompts = NewPromptsModel(m.backend)
@@ -354,11 +383,14 @@ func (m Model) renderHeroCard(theme Theme) string {
 		b.WriteString("\n\n" + errStyle.Render(m.errMsg))
 	}
 
-	cardW := 42
-	if m.status.Mode == "normal" || m.status.Mode == "deep-coma" {
-		cardW = 60
-	} else if m.status.Mode == "critical" {
-		cardW = 52
+	cardW := 32
+	switch m.status.Mode {
+	case "normal":
+		cardW = 51
+	case "deep-coma":
+		cardW = 47
+	case "critical":
+		cardW = 41
 	}
 	return theme.CardStyle(cardW).Render(b.String())
 }

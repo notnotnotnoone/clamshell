@@ -54,32 +54,32 @@ func ClamshellFrame(frame int, breathPhase int, sleeping bool) string {
 	}
 }
 
-// Wordmark returns a sleek, high-craft ASCII wordmark for the current mode.
+// Wordmark returns a compact, sharp 3-line ASCII wordmark that fits tightly inside the centered card.
 func Wordmark(mode string) string {
 	switch mode {
 	case "coma":
 		return strings.Join([]string{
-			" ▄████▄  ▄████▄  ██▄  ▄██  ▄████▄ ",
-			" ██  ▀▀  ██  ██  ██ ▀▀ ██  ██▄▄██ ",
-			" ▀████▀  ▀████▀  ██    ██  ██  ██ ",
+			"▄███▄ ▄███▄ █▄ ▄█ ▄███▄",
+			"██ ▀▀ ██ ██ █ ▀ █ ██▄██",
+			"▀███▀ ▀███▀ █   █ ██ ██",
 		}, "\n")
 	case "deep-coma":
 		return strings.Join([]string{
-			" ███▄  ████ ████ ███▄    ▄███▄ ▄███▄ █▄ ▄█ ▄███▄ ",
-			" ██ ██ ██▄▄ ██▄▄ ██▄█    ██ ▀▀ ██ ██ █ ▀ █ ██▄██ ",
-			" ███▀  ██▄▄ ██▄▄ ██      ▀███▀ ▀███▀ █   █ ██ ██ ",
+			"███▄ ████ ████ ███▄  ▄███ ▄██▄ █▄ ▄█ ▄██▄",
+			"██ █ ██▄▄ ██▄▄ ██▄█  ██   ██ █ █ ▀ █ ██▄█",
+			"███▀ ██▄▄ ██▄▄ ██    ▀███ ▀██▀ █   █ ██ █",
 		}, "\n")
 	case "critical":
 		return strings.Join([]string{
-			" ▄███▄ ███▄  ██ ██████ ██ ▄███▄ ▄███▄ ██   ",
-			" ██ ▀▀ ██▄█▀ ██   ██   ██ ██ ▀▀ ██▄██ ██   ",
-			" ▀███▀ ██ ██ ██   ██   ██ ▀███▀ ██ ██ ████ ",
+			"▄███ ███▄ ██ ████ ██ ▄███ ▄██▄ ██  ",
+			"██   ██▄▀ ██  ██  ██ ██   ██▄█ ██  ",
+			"▀███ ██ █ ██  ██  ██ ▀███ ██ █ ████",
 		}, "\n")
 	default:
 		return strings.Join([]string{
-			" ▄███▄ ██    ▄███▄ █▄ ▄█ ▄███▄ ██ ██ ████ ██    ██   ",
-			" ██ ▀▀ ██    ██▄██ █ ▀ █ ▀███▄ █████ ██▄▄ ██    ██   ",
-			" ▀███▀ ████  ██ ██ █   █ ▀███▀ ██ ██ ██▄▄ ████  ████ ",
+			"▄███ ██   ▄██▄ █▄ ▄█ ▄███ ██ █ ████ ██   ██  ",
+			"██   ██   ██▄█ █ ▀ █ ▀██▄ ████ ██▄▄ ██   ██  ",
+			"▀███ ████ ██ █ █   █ ▀███ ██ █ ██▄▄ ████ ████",
 		}, "\n")
 	}
 }
@@ -335,8 +335,12 @@ func RenderScene(theme Theme, ripple RippleState, foreground string, footer stri
 		startX = 0
 	}
 
-	footerRow := startY + fgH + 2
-	if footerRow >= height-1 {
+	// Place whisper footer low near the bottom edge so it stays out of the way.
+	footerRow := height - 2
+	if footerRow <= startY+fgH {
+		footerRow = startY + fgH + 1
+	}
+	if footerRow >= height {
 		footerRow = height - 1
 	}
 
@@ -383,9 +387,14 @@ func RenderScene(theme Theme, ripple RippleState, foreground string, footer stri
 					bg = ripple.FromTheme.GradientAt(pos)
 				}
 			}
+			// Blend footer almost into the row's gradient — barely visible until you look for it.
 			lum := 0.299*float64(bg.R) + 0.587*float64(bg.G) + 0.114*float64(bg.B)
-			t := smoothstep(115.0, 185.0, lum)
-			fg := LerpRGB(RGB{0xD6, 0xDC, 0xE6}, RGB{0x2C, 0x32, 0x3C}, t)
+			var fg RGB
+			if lum > 155 {
+				fg = LerpRGB(bg, RGB{0x18, 0x1C, 0x22}, 0.26)
+			} else {
+				fg = LerpRGB(bg, RGB{0xFF, 0xFF, 0xFF}, 0.24)
+			}
 			styledFooter := fmt.Sprintf("\x1b[2m\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm%s\x1b[0m",
 				fg.R, fg.G, fg.B, bg.R, bg.G, bg.B, footer)
 
