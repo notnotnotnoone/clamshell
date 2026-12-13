@@ -228,3 +228,13 @@ func (t Theme) BadgeStyle() lipgloss.Style {
 		Padding(0, 1).
 		Bold(true)
 }
+
+// VitalsFrameStyle renders the outer theme-matched outline framing the expanded Vitals dashboard.
+func (t Theme) VitalsFrameStyle() lipgloss.Style {
+	return lipgloss.NewStyle().
+		Background(t.Surface).
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(t.Border).
+		BorderBackground(t.Surface).
+		Padding(0, 1)
+}

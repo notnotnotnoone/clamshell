@@ -11,9 +11,11 @@ import (
 	"strings"
 	"time"
 
+	"clamshell/core/batt"
 	"clamshell/core/freeze"
 	"clamshell/core/netx"
 	"clamshell/core/notify"
+	"clamshell/core/power"
 	"clamshell/core/proc"
 	"clamshell/core/prompt"
 	"clamshell/core/state"
@@ -24,12 +26,20 @@ type prodTUIBackend struct{}
 
 func (prodTUIBackend) Status() tui.StatusSnapshot {
 	st := buildStatus(statePath, configPath, batteryPct, netx.SignalPct)
+	batLife := ""
+	charging := false
+	if b, err := batt.Read(); err == nil {
+		charging = b.Charging
+		batLife = batt.FormatRemaining(b.RemainingSec, b.Charging, b.NoBattery)
+	}
 	return tui.StatusSnapshot{
-		Mode:    st.Mode,
-		Battery: st.Battery,
-		Frozen:  st.Frozen,
-		Hotspot: st.Hotspot,
-		Why:     st.Why,
+		Mode:        st.Mode,
+		Battery:     st.Battery,
+		Charging:    charging,
+		BatteryLife: batLife,
+		Frozen:      st.Frozen,
+		Hotspot:     st.Hotspot,
+		Why:         st.Why,
 	}
 }
 
@@ -70,8 +80,22 @@ func (prodTUIBackend) InspectVitals(dryRun bool) tui.VitalsSnapshot {
 
 	ssid, pct, _ := netx.SignalPct()
 	dbm := netx.PctToDbm(pct)
-	visible, _ := netx.ScanVisible()
-	found := netx.ContainsSSID(visible, cfg.HotspotName)
+	visDetailed, _ := netx.ScanVisibleDetailed()
+	visibleNames := make([]string, 0, len(visDetailed))
+	networks := make([]tui.VisibleNetworkInfo, 0, len(visDetailed))
+	for _, vn := range visDetailed {
+		visibleNames = append(visibleNames, vn.SSID)
+		networks = append(networks, tui.VisibleNetworkInfo{
+			SSID:      vn.SSID,
+			SignalPct: vn.SignalPct,
+			Dbm:       vn.Dbm,
+			Band:      vn.Band,
+			IsTarget:  cfg.HotspotName != "" && strings.EqualFold(strings.TrimSpace(vn.SSID), strings.TrimSpace(cfg.HotspotName)),
+			IsCurrent: ssid != "" && strings.EqualFold(strings.TrimSpace(vn.SSID), strings.TrimSpace(ssid)),
+		})
+	}
+	found := netx.ContainsSSID(visibleNames, cfg.HotspotName)
+	pingMS, connected := netx.PingMS(500 * time.Millisecond)
 
 	discStatus := "not configured"
 	if strings.TrimSpace(cfg.DiscordWebhook) != "" {
@@ -92,6 +116,30 @@ func (prodTUIBackend) InspectVitals(dryRun bool) tui.VitalsSnapshot {
 		}
 	}
 
+	cpuLoad := -1
+	if load, err := power.CPULoadPct(); err == nil {
+		cpuLoad = load
+	}
+	memStats, memErr := power.ReadMemory()
+	ramUsedPct := -1
+	if memErr == nil {
+		ramUsedPct = memStats.UsedPct
+	}
+	bat, batErr := batt.Read()
+	remText := "—"
+	healthPct := -1
+	var rateW, remWh, fullWh, designWh float64
+	var charging bool
+	if batErr == nil {
+		remText = batt.FormatRemaining(bat.RemainingSec, bat.Charging, bat.NoBattery)
+		healthPct = bat.HealthPct
+		rateW = bat.RateWatts
+		remWh = bat.RemainingWh
+		fullWh = bat.FullChargeWh
+		designWh = bat.DesignWh
+		charging = bat.Charging
+	}
+
 	insight := fmt.Sprintf("%d Bloat · hold-ping every %ds", sumCounts(frzCounts), cfg.HoldPingSec)
 	if dryRun {
 		insight = "Dry-run preview · 0 processes touched"
@@ -101,19 +149,34 @@ func (prodTUIBackend) InspectVitals(dryRun bool) tui.VitalsSnapshot {
 		Insight:   insight,
 		Protected: mapToGroups(protCounts, "alive"),
 		Frozen:    mapToGroups(frzCounts, "bloat"),
-		Throttled: mapToGroups(thrCounts, "EcoQoS"),
+		Throttled: mapToGroups(thrCounts, "1 E-core · 20%"),
 		Net: tui.NetSnapshot{
 			SSID:          ssid,
 			SignalPct:     pct,
 			Dbm:           dbm,
+			PingMS:        pingMS,
 			HoldInSec:     cfg.HoldPingSec,
 			DiscordStatus: discStatus,
 			HotspotFound:  found,
+			Connected:     connected,
+			TargetHotspot: cfg.HotspotName,
+			Networks:      networks,
 		},
 		Power: tui.PowerSnapshot{
-			PlanName: planName,
-			CPUCap:   cpuCap,
-			Uptime:   uptime,
+			PlanName:      planName,
+			CPUCap:        cpuCap,
+			CPULoadPct:    cpuLoad,
+			Uptime:        uptime,
+			RateWatts:     rateW,
+			Charging:      charging,
+			RemainingWh:   remWh,
+			FullChargeWh:  fullWh,
+			DesignWh:      designWh,
+			HealthPct:     healthPct,
+			RemainingText: remText,
+			RAMUsedGB:     memStats.UsedGB,
+			RAMTotalGB:    memStats.TotalGB,
+			RAMUsedPct:    ramUsedPct,
 		},
 	}
 }
@@ -157,7 +220,7 @@ func (prodTUIBackend) Enter(offline bool) error {
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 
-	deadline := time.Now().Add(1500 * time.Millisecond)
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
 		case err := <-done:
@@ -167,6 +230,9 @@ func (prodTUIBackend) Enter(offline bool) error {
 			if err != nil {
 				return err
 			}
+			if _, statErr := os.Stat(statePath); statErr != nil {
+				return fmt.Errorf("coma daemon exited before activating")
+			}
 			return nil
 		default:
 		}
@@ -174,6 +240,9 @@ func (prodTUIBackend) Enter(offline bool) error {
 			return nil
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+	if _, err := os.Stat(statePath); err != nil {
+		return fmt.Errorf("timed out waiting for coma daemon to start")
 	}
 	return nil
 }

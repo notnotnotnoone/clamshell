@@ -122,3 +122,38 @@ func TestContainsSSID(t *testing.T) {
 		t.Fatal("unexpected match for blank target")
 	}
 }
+
+func TestParseNetworksDetailed(t *testing.T) {
+	sample := `
+Interface name : Wi-Fi
+There are 3 networks currently visible.
+
+SSID 1 : WeakNet
+    Network type            : Infrastructure
+    BSSID 1                 : 11:22:33:44:55:01
+         Signal             : 40%
+         Band               : 2.4 GHz
+
+SSID 2 :
+    Network type            : Infrastructure
+
+SSID 3 : Pixel_HS
+    Network type            : Infrastructure
+    BSSID 1                 : aa:bb:cc:dd:ee:01
+         Signal             : 72%
+         Band               : 5 GHz
+    BSSID 2                 : aa:bb:cc:dd:ee:02
+         Signal             : 90%
+         Band               : 5 GHz
+`
+	got := ParseNetworksDetailed(sample)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 networks, got %+v", got)
+	}
+	if got[0].SSID != "Pixel_HS" || got[0].SignalPct != 90 || got[0].Band != "5 GHz" {
+		t.Fatalf("unexpected top network: %+v", got[0])
+	}
+	if got[1].SSID != "WeakNet" || got[1].SignalPct != 40 {
+		t.Fatalf("unexpected second network: %+v", got[1])
+	}
+}

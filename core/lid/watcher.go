@@ -84,13 +84,15 @@ type Event struct {
 // Watcher listens for Windows lid-switch power setting notifications or
 // simulated events in tests.
 type Watcher struct {
-	events   chan Event
-	done     chan struct{}
-	stopOnce sync.Once
-	threadID uint32
-	hwnd     uintptr
-	notify   uintptr
-	sim      bool
+	events     chan Event
+	done       chan struct{}
+	stopOnce   sync.Once
+	threadID   uint32
+	hwnd       uintptr
+	notify     uintptr
+	sim        bool
+	hasInitial bool
+	lastOpen   bool
 }
 
 var (
@@ -127,6 +129,22 @@ func getWndProc() uintptr {
 	return wndProcPtr
 }
 
+// handleState suppresses the initial current-state broadcast sent by Windows
+// upon RegisterPowerSettingNotification as well as duplicate state broadcasts,
+// returning true only on an actual lid state transition.
+func (w *Watcher) handleState(open bool) bool {
+	if !w.hasInitial {
+		w.hasInitial = true
+		w.lastOpen = open
+		return false
+	}
+	if open == w.lastOpen {
+		return false
+	}
+	w.lastOpen = open
+	return true
+}
+
 func wndProc(hwnd uintptr, uMsg uint32, wParam uintptr, lParam uintptr) uintptr {
 	switch uMsg {
 	case wmPowerBroadcast:
@@ -137,7 +155,7 @@ func wndProc(hwnd uintptr, uMsg uint32, wParam uintptr, lParam uintptr) uintptr 
 			if dataLen <= 4096 {
 				buf := unsafe.Slice((*byte)(ptr), 20+int(dataLen))
 				if open, ok := ParsePowerSetting(buf); ok {
-					if w := lookupWatcher(hwnd); w != nil {
+					if w := lookupWatcher(hwnd); w != nil && w.handleState(open) {
 						select {
 						case w.events <- Event{Open: open}:
 						default:

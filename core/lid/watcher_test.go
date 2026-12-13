@@ -73,10 +73,48 @@ func TestNewSimulated(t *testing.T) {
 	w.Stop()
 }
 
+func TestHandleStateFiltersInitialAndDuplicates(t *testing.T) {
+	// Starting with lid open: initial open broadcast must not emit.
+	w := &Watcher{}
+	if w.handleState(true) {
+		t.Fatal("initial open broadcast must be suppressed")
+	}
+	if w.handleState(true) {
+		t.Fatal("duplicate open broadcast must be suppressed")
+	}
+	if !w.handleState(false) {
+		t.Fatal("open -> closed transition should emit")
+	}
+	if w.handleState(false) {
+		t.Fatal("duplicate closed broadcast must be suppressed")
+	}
+	if !w.handleState(true) {
+		t.Fatal("closed -> open transition should emit")
+	}
+
+	// Starting with lid already closed: initial closed broadcast must not emit,
+	// and subsequent open must emit.
+	w2 := &Watcher{}
+	if w2.handleState(false) {
+		t.Fatal("initial closed broadcast must be suppressed")
+	}
+	if !w2.handleState(true) {
+		t.Fatal("closed -> open transition from initial closed should emit")
+	}
+}
+
 func TestStartStopLifecycle(t *testing.T) {
 	w, err := Start()
 	if err != nil {
 		t.Fatalf("Start() failed: %v", err)
+	}
+
+	// Ensure Windows' initial RegisterPowerSettingNotification broadcast does
+	// not leak as a spurious lid-open event.
+	select {
+	case ev := <-w.Events():
+		t.Fatalf("unexpected initial lid event after Start(): %+v", ev)
+	case <-time.After(100 * time.Millisecond):
 	}
 
 	done := make(chan struct{})

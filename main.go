@@ -218,7 +218,7 @@ func thawStateTo(stPath string, selfPID int, out, errOut io.Writer) int {
 		_ = freeze.Resume(s.Frozen[i])
 	}
 	for _, pid := range s.Throttled {
-		_ = freeze.SetEcoQoS(pid, false)
+		_ = freeze.RestoreThrottled(pid)
 	}
 	if s.OriginalPlan != "" && s.OriginalPlan != "demo" {
 		if err := power.Activate(s.OriginalPlan); err != nil {
@@ -311,6 +311,12 @@ func doEnter(live, offline, simulateLidOpen bool) int {
 		doThaw()
 		return 1
 	}
+	shadow, shadowErr := freeze.NewShadowRealm()
+	if shadowErr != nil {
+		fmt.Fprintf(os.Stderr, "warning: shadow realm job object unavailable: %v\n", shadowErr)
+	}
+	defer shadow.Release()
+
 	anc, childRoots := proc.ProtectedRoots(procs, selfPID)
 	kids := proc.ChildrenFrom(procs, childRoots)
 	var frozen, throttled []int
@@ -330,7 +336,7 @@ func doEnter(live, offline, simulateLidOpen bool) int {
 				frozen = append(frozen, p.PID)
 			}
 		case freeze.Throttle:
-			if err := freeze.SetEcoQoS(p.PID, true); err == nil {
+			if err := shadow.Banish(p.PID); err == nil {
 				throttled = append(throttled, p.PID)
 			}
 		}
@@ -342,11 +348,11 @@ func doEnter(live, offline, simulateLidOpen bool) int {
 	}
 
 	fmt.Printf("coma on: frozen=%d throttled=%d cpu=%d hold=%s (daemon running, Ctrl+C to thaw)\n", len(frozen), len(throttled), c.CPUComa, c.HotspotName)
-	runDaemon(c, offline, simulateLidOpen)
+	runDaemon(c, offline, simulateLidOpen, shadow)
 	return 0
 }
 
-func runDaemon(c Config, offline, simulateLidOpen bool) {
+func runDaemon(c Config, offline, simulateLidOpen bool, shadow *freeze.ShadowRealm) {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt)
 	defer signal.Stop(sig)
@@ -439,7 +445,7 @@ func runDaemon(c Config, offline, simulateLidOpen bool) {
 								IsChild:    kids[p.PID],
 							}
 							if d, _ := freeze.Decide(fp, true); d == freeze.Throttle && !seen[p.PID] {
-								if err := freeze.SetEcoQoS(p.PID, true); err == nil {
+								if err := shadow.Banish(p.PID); err == nil {
 									s.Throttled = append(s.Throttled, p.PID)
 									seen[p.PID] = true
 								}
@@ -513,7 +519,7 @@ func runDaemon(c Config, offline, simulateLidOpen bool) {
 			}
 			for _, cand := range zReaper.Tick(time.Now(), cands, time.Duration(threshSec)*time.Second) {
 				if mode == "deep-coma" {
-					_ = freeze.SetEcoQoS(cand.PID, true)
+					_ = shadow.Banish(cand.PID)
 				}
 				_ = reaper.KillTree(cand.PID)
 			}

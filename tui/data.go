@@ -6,17 +6,28 @@ import (
 )
 
 type StatusSnapshot struct {
-	Mode    string
-	Battery int
-	Frozen  int
-	Hotspot string
-	Why     string
+	Mode        string
+	Battery     int
+	Charging    bool
+	BatteryLife string
+	Frozen      int
+	Hotspot     string
+	Why         string
 }
 
 type ProcessGroup struct {
 	Name  string
 	Count int
 	Role  string
+}
+
+type VisibleNetworkInfo struct {
+	SSID      string
+	SignalPct int
+	Dbm       int
+	Band      string
+	IsTarget  bool
+	IsCurrent bool
 }
 
 type NetSnapshot struct {
@@ -27,12 +38,26 @@ type NetSnapshot struct {
 	HoldInSec     int
 	DiscordStatus string
 	HotspotFound  bool
+	Connected     bool
+	TargetHotspot string
+	Networks      []VisibleNetworkInfo
 }
 
 type PowerSnapshot struct {
-	PlanName string
-	CPUCap   int
-	Uptime   string
+	PlanName      string
+	CPUCap        int
+	CPULoadPct    int
+	Uptime        string
+	RateWatts     float64
+	Charging      bool
+	RemainingWh   float64
+	FullChargeWh  float64
+	DesignWh      float64
+	HealthPct     int
+	RemainingText string
+	RAMUsedGB     float64
+	RAMTotalGB    float64
+	RAMUsedPct    int
 }
 
 type VitalsSnapshot struct {
@@ -128,30 +153,49 @@ func NewDemoBackend(initialMode string) *DemoBackend {
 func (d *DemoBackend) Status() StatusSnapshot {
 	switch d.mode {
 	case "deep-coma":
-		return StatusSnapshot{Mode: "deep-coma", Battery: 16, Frozen: 14, Hotspot: "weak", Why: "deep-coma: light browser only, close in 60s or reaped"}
+		return StatusSnapshot{Mode: "deep-coma", Battery: 16, BatteryLife: "52m", Frozen: 14, Hotspot: "weak", Why: "deep-coma: light browser only, close in 60s or reaped"}
 	case "critical":
-		return StatusSnapshot{Mode: "critical", Battery: 9, Frozen: 14, Hotspot: "missing", Why: "battery critical: preparing clean hibernate"}
+		return StatusSnapshot{Mode: "critical", Battery: 9, BatteryLife: "24m", Frozen: 14, Hotspot: "missing", Why: "battery critical: preparing clean hibernate"}
 	case "normal":
-		return StatusSnapshot{Mode: "normal", Battery: 84, Frozen: 0, Hotspot: "ok", Why: "standby — lid open"}
+		return StatusSnapshot{Mode: "normal", Battery: 84, BatteryLife: "4h 18m", Frozen: 0, Hotspot: "ok", Why: "standby — lid open"}
 	default:
-		return StatusSnapshot{Mode: "coma", Battery: 78, Frozen: 14, Hotspot: "ok", Why: "coma active (demo)"}
+		return StatusSnapshot{Mode: "coma", Battery: 78, BatteryLife: "5h 05m", Frozen: 14, Hotspot: "ok", Why: "coma active (demo)"}
 	}
 }
 
 func (d *DemoBackend) InspectVitals(dryRun bool) VitalsSnapshot {
 	insight := "14 Bloat asleep · hold-ping in 42s"
 	cpuCap := 25
+	cpuLoad := 14
 	plan := "Coma"
+	rateW := -7.8
+	remWh := 37.4
+	fullWh := 48.0
+	designWh := 54.0
+	health := 89
+	remText := "5h 05m"
 	if dryRun {
 		insight = "Dry-run preview · 0 processes touched"
 		cpuCap = 100
+		cpuLoad = 28
 		plan = "Balanced (preview)"
+		rateW = -12.4
+		remWh = 40.3
+		remText = "4h 18m"
 	} else if d.mode == "deep-coma" {
 		insight = "Deep Coma · text-only · 1 quick snap max"
 		cpuCap = 15
+		cpuLoad = 9
+		rateW = -6.2
+		remWh = 7.7
+		remText = "52m"
 	} else if d.mode == "critical" {
 		insight = "Critical floor · thawing before hibernate"
 		cpuCap = 15
+		cpuLoad = 11
+		rateW = -8.4
+		remWh = 4.3
+		remText = "24m"
 	}
 	return VitalsSnapshot{
 		Insight: insight,
@@ -178,11 +222,29 @@ func (d *DemoBackend) InspectVitals(dryRun bool) VitalsSnapshot {
 			HoldInSec:     42,
 			DiscordStatus: "armed (0/1)",
 			HotspotFound:  true,
+			Connected:     true,
+			TargetHotspot: d.cfg.HotspotName,
+			Networks: []VisibleNetworkInfo{
+				{SSID: d.cfg.HotspotName, SignalPct: 84, Dbm: -58, Band: "5 GHz", IsTarget: true, IsCurrent: true},
+				{SSID: "Campus-WiFi", SignalPct: 68, Dbm: -66, Band: "5 GHz"},
+				{SSID: "eduroam", SignalPct: 52, Dbm: -74, Band: "2.4 GHz"},
+			},
 		},
 		Power: PowerSnapshot{
-			PlanName: plan,
-			CPUCap:   cpuCap,
-			Uptime:   "2h 14m",
+			PlanName:      plan,
+			CPUCap:        cpuCap,
+			CPULoadPct:    cpuLoad,
+			Uptime:        "2h 14m",
+			RateWatts:     rateW,
+			Charging:      false,
+			RemainingWh:   remWh,
+			FullChargeWh:  fullWh,
+			DesignWh:      designWh,
+			HealthPct:     health,
+			RemainingText: remText,
+			RAMUsedGB:     11.4,
+			RAMTotalGB:    16.0,
+			RAMUsedPct:    71,
 		},
 	}
 }

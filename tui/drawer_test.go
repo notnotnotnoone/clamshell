@@ -9,7 +9,7 @@ import (
 
 func TestDrawerRendersAllSections(t *testing.T) {
 	d := NewDrawer()
-	d.SetSize(44, 30)
+	d.SetSize(52, 38)
 	v := NewDemoBackend("coma").InspectVitals(false)
 	d.SetVitals(v, false)
 	out := d.View(ThemeForMode("coma"))
@@ -18,14 +18,48 @@ func TestDrawerRendersAllSections(t *testing.T) {
 		"PROTECTED WORKLOAD",
 		"FROZEN BLOAT",
 		"NETWORK / HOTSPOT",
+		"VISIBLE NETWORKS",
 		"POWER",
 		"chrome.exe",
 		"Pixel_HS",
+		"Campus-WiFi",
 		"Zombie",
+		"RAM",
+		"Health",
+		"-7.8W out",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("expected drawer to contain %q, got:\n%s", want, out)
 		}
+	}
+}
+
+func TestBottomVitalsCardAndDashboardComposition(t *testing.T) {
+	v := NewDemoBackend("critical").InspectVitals(false)
+	theme := ThemeForMode("critical")
+	card := RenderBottomVitalsCard(v, theme, 45, false)
+	for _, want := range []string{
+		"SYSTEM & POWER VITALS",
+		"CPU",
+		"11%",
+		"RAM",
+		"11.4/16G",
+		"-8.4W out",
+		"24m",
+		"89% hp",
+		"3 nets",
+	} {
+		if !strings.Contains(card, want) {
+			t.Errorf("expected bottom vitals card to contain %q, got:\n%s", want, card)
+		}
+	}
+
+	d := NewDrawer()
+	d.SetSize(52, 22)
+	d.SetVitals(v, false)
+	dash := ComposeVitalsDashboard("HERO_TOP\nHERO_BOT", card, d.View(theme), 1.0, 120, 36, theme)
+	if !strings.Contains(dash, "HERO_TOP") || !strings.Contains(dash, "SYSTEM & POWER VITALS") || !strings.Contains(dash, "PROTECTED WORKLOAD") {
+		t.Fatalf("expected hero, bottom card, and right drawer in dashboard, got:\n%s", dash)
 	}
 }
 
@@ -74,7 +108,7 @@ func TestDrawerScrollsDownToLowerSections(t *testing.T) {
 		t.Fatalf("expected POWER to be below initial 14-line viewport, got:\n%s", initial)
 	}
 
-	for i := 0; i < 12; i++ {
+	for i := 0; i < 20; i++ {
 		d, _ = d.Update(tea.KeyMsg{Type: tea.KeyDown})
 	}
 	if d.vp.YOffset == 0 {
