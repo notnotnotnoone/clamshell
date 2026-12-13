@@ -28,6 +28,7 @@ func NewWizardModel(b Backend) WizardModel {
 	cfg, _ := b.LoadSetupConfig()
 
 	hs := textinput.New()
+	hs.Prompt = "› "
 	hs.Placeholder = "Pixel_HS"
 	hs.SetValue(cfg.HotspotName)
 	hs.Focus()
@@ -35,6 +36,7 @@ func NewWizardModel(b Backend) WizardModel {
 	hs.Width = 36
 
 	wh := textinput.New()
+	wh.Prompt = "› "
 	wh.Placeholder = "https://discord.com/api/webhooks/..."
 	wh.SetValue(cfg.DiscordWebhook)
 	wh.EchoMode = textinput.EchoPassword
@@ -163,11 +165,23 @@ func (w WizardModel) FooterText() string {
 }
 
 func (w WizardModel) ViewCard(theme Theme) string {
-	title := lipgloss.NewStyle().Foreground(theme.Bright).Bold(true)
-	dim := lipgloss.NewStyle().Foreground(theme.Muted)
-	accent := lipgloss.NewStyle().Foreground(theme.Accent)
-	sel := lipgloss.NewStyle().Foreground(theme.Bright).Bold(true)
-	errSt := lipgloss.NewStyle().Foreground(theme.Danger)
+	title := lipgloss.NewStyle().Foreground(theme.Bright).Background(theme.Surface).Bold(true)
+	dim := lipgloss.NewStyle().Foreground(theme.Muted).Background(theme.Surface)
+	accent := lipgloss.NewStyle().Foreground(theme.Accent).Background(theme.Surface)
+	sel := lipgloss.NewStyle().Foreground(theme.Bright).Background(theme.Surface).Bold(true)
+	errSt := lipgloss.NewStyle().Foreground(theme.Danger).Background(theme.Surface)
+	rule := lipgloss.NewStyle().Foreground(theme.Border).Background(theme.Surface).Render(strings.Repeat("─", 40))
+
+	// Harmonize textinput colors directly with the active gradient theme.
+	styleInput := func(in textinput.Model) textinput.Model {
+		in.PromptStyle = lipgloss.NewStyle().Foreground(theme.Accent).Background(theme.Surface)
+		in.TextStyle = lipgloss.NewStyle().Foreground(theme.Bright).Background(theme.Surface)
+		in.PlaceholderStyle = lipgloss.NewStyle().Foreground(theme.Muted).Background(theme.Surface)
+		in.Cursor.Style = lipgloss.NewStyle().Foreground(theme.Accent)
+		return in
+	}
+	hsView := styleInput(w.hsInput).View()
+	whView := styleInput(w.whInput).View()
 
 	var body strings.Builder
 
@@ -175,7 +189,8 @@ func (w WizardModel) ViewCard(theme Theme) string {
 	case 0:
 		body.WriteString(dim.Render("SETUP · 1/3") + "\n")
 		body.WriteString(title.Render("HOTSPOT NAME") + "\n\n")
-		body.WriteString(w.hsInput.View() + "\n")
+		body.WriteString(hsView + "\n")
+		body.WriteString(rule + "\n")
 		if len(w.profiles) > 0 {
 			counter := fmt.Sprintf("Wi-Fi (%d)", len(w.profiles))
 			if w.profIdx >= 0 {
@@ -201,7 +216,8 @@ func (w WizardModel) ViewCard(theme Theme) string {
 	case 1:
 		body.WriteString(dim.Render("SETUP · 2/3") + "\n")
 		body.WriteString(title.Render("DISCORD WEBHOOK (OPTIONAL)") + "\n\n")
-		body.WriteString(w.whInput.View() + "\n")
+		body.WriteString(whView + "\n")
+		body.WriteString(rule + "\n")
 		if v := strings.TrimSpace(w.whInput.Value()); v != "" {
 			body.WriteString("\n" + dim.Render("Saved as: "+MaskWebhook(v)))
 		}

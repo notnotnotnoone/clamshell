@@ -107,10 +107,11 @@ func (m PromptsModel) FooterText() string {
 }
 
 func (m PromptsModel) ViewCard(theme Theme, embedded bool) string {
-	title := lipgloss.NewStyle().Foreground(theme.Bright).Bold(true)
-	dim := lipgloss.NewStyle().Foreground(theme.Muted)
-	sel := lipgloss.NewStyle().Foreground(theme.Bright).Bold(true)
-	errSt := lipgloss.NewStyle().Foreground(theme.Danger)
+	title := lipgloss.NewStyle().Foreground(theme.Bright).Background(theme.Surface).Bold(true)
+	dim := lipgloss.NewStyle().Foreground(theme.Muted).Background(theme.Surface)
+	sel := lipgloss.NewStyle().Foreground(theme.Bright).Background(theme.Surface).Bold(true)
+	norm := lipgloss.NewStyle().Foreground(theme.Text).Background(theme.Surface)
+	errSt := lipgloss.NewStyle().Foreground(theme.Danger).Background(theme.Surface)
 
 	var b strings.Builder
 	if !embedded {
@@ -135,12 +136,12 @@ func (m PromptsModel) ViewCard(theme Theme, embedded bool) string {
 		} else if it.Err != "" {
 			b.WriteString(errSt.Render(line) + "\n")
 		} else {
-			b.WriteString(line + "\n")
+			b.WriteString(norm.Render(line) + "\n")
 		}
 	}
 
 	if m.statusMsg != "" {
-		b.WriteString("\n" + lipgloss.NewStyle().Foreground(theme.Accent).Render(m.statusMsg) + "\n")
+		b.WriteString("\n" + lipgloss.NewStyle().Foreground(theme.Accent).Background(theme.Surface).Render(m.statusMsg) + "\n")
 	}
 	if m.inlineFix != "" {
 		b.WriteString(dim.Render(m.inlineFix) + "\n")

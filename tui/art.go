@@ -134,14 +134,26 @@ func backdropChar(kind BackdropKind, x, y, h int) rune {
 	}
 }
 
+func smoothstep(edge0, edge1, x float64) float64 {
+	if x <= edge0 {
+		return 0
+	}
+	if x >= edge1 {
+		return 1
+	}
+	t := (x - edge0) / (edge1 - edge0)
+	return t * t * (3 - 2*t)
+}
+
 func fgForBg(bg RGB, kind BackdropKind) RGB {
 	lum := 0.299*float64(bg.R) + 0.587*float64(bg.G) + 0.114*float64(bg.B)
-	delta := 22.0
 	if kind == BackdropScanlines {
-		delta = -18.0
-	} else if lum > 145 {
-		delta = -24.0
+		return AdjustBrightness(bg, -16.0)
 	}
+	// Smoothly cross-fade from subtle lighter glyphs on dark stops to subtle darker glyphs on bright stops,
+	// eliminating any hard luminance step across the gradient.
+	t := smoothstep(90.0, 195.0, lum)
+	delta := 18.0*(1.0-t) - 18.0*t
 	return AdjustBrightness(bg, delta)
 }
 
@@ -320,10 +332,8 @@ func RenderScene(theme Theme, ripple RippleState, foreground string, footer stri
 				}
 			}
 			lum := 0.299*float64(bg.R) + 0.587*float64(bg.G) + 0.114*float64(bg.B)
-			fg := RGB{0xC8, 0xCE, 0xD8}
-			if lum > 155 {
-				fg = RGB{0x38, 0x3E, 0x48}
-			}
+			t := smoothstep(115.0, 185.0, lum)
+			fg := LerpRGB(RGB{0xD6, 0xDC, 0xE6}, RGB{0x2C, 0x32, 0x3C}, t)
 			styledFooter := fmt.Sprintf("\x1b[2m\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm%s\x1b[0m",
 				fg.R, fg.G, fg.B, bg.R, bg.G, bg.B, footer)
 

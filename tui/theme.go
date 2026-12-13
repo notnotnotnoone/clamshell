@@ -99,12 +99,12 @@ func ThemeForMode(mode string) Theme {
 				{0x59, 0x60, 0x6B}, // 75%  #59606B
 				{0x25, 0x2A, 0x32}, // 100% #252A32
 			},
-			Surface: lipgloss.Color("#181C22"),
-			Muted:   lipgloss.Color("#6B7280"),
-			Border:  lipgloss.Color("#4B5360"),
-			Accent:  lipgloss.Color("#9BA2AC"),
-			Text:    lipgloss.Color("#C7CBD4"),
-			Bright:  lipgloss.Color("#E8EAEE"),
+			Surface: lipgloss.Color("#1E232B"),
+			Muted:   lipgloss.Color("#7A8390"),
+			Border:  lipgloss.Color("#6B7482"),
+			Accent:  lipgloss.Color("#B4BCC8"),
+			Text:    lipgloss.Color("#D2D6DE"),
+			Bright:  lipgloss.Color("#ECEFF4"),
 			Danger:  lipgloss.Color("#C57871"),
 		}
 	case "deep-coma":
@@ -162,12 +162,12 @@ func ThemeForMode(mode string) Theme {
 				{0xE8, 0xAE, 0x7E}, // 75%  #E8AE7E
 				{0xD5, 0x6D, 0x37}, // 100% #D56D37
 			},
-			Surface: lipgloss.Color("#0F1726"),
-			Muted:   lipgloss.Color("#7C8BA1"),
-			Border:  lipgloss.Color("#2D4263"),
+			Surface: lipgloss.Color("#0F1B33"),
+			Muted:   lipgloss.Color("#8B9BB2"),
+			Border:  lipgloss.Color("#4C668C"),
 			Accent:  lipgloss.Color("#E8AE7E"),
-			Text:    lipgloss.Color("#D8DEE9"),
-			Bright:  lipgloss.Color("#F2EAE1"),
+			Text:    lipgloss.Color("#DDE4EE"),
+			Bright:  lipgloss.Color("#F5EDE4"),
 			Danger:  lipgloss.Color("#D56D37"),
 		}
 	}
