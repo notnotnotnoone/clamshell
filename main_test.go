@@ -215,3 +215,16 @@ func TestInstallPromptDeterministicAndRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestParseTUIFlags(t *testing.T) {
+	if got := parseDemoFlag([]string{"--demo", "coma"}); got != "coma" {
+		t.Fatalf("got %q want coma", got)
+	}
+	if got := parseDemoFlag([]string{"--demo=deep-coma"}); got != "deep-coma" {
+		t.Fatalf("got %q want deep-coma", got)
+	}
+	if got := parseDemoFlag(nil); got != "" {
+		t.Fatalf("got %q want empty", got)
+	}
+}
+

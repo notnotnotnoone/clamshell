@@ -23,6 +23,7 @@ import (
 	"clamshell/core/prompt"
 	"clamshell/core/reaper"
 	"clamshell/core/state"
+	"clamshell/tui"
 )
 
 const (
@@ -623,6 +624,31 @@ func runInstallPrompt(args []string, paths map[string]string) int {
 	return 1
 }
 
+func parseDemoFlag(args []string) string {
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--demo" && i+1 < len(args) {
+			return args[i+1]
+		}
+		if strings.HasPrefix(args[i], "--demo=") {
+			return strings.TrimPrefix(args[i], "--demo=")
+		}
+	}
+	return ""
+}
+
+func cmdTUI(args []string) int {
+	demo := parseDemoFlag(args)
+	var b tui.Backend = prodTUIBackend{}
+	if demo != "" {
+		b = tui.NewDemoBackend(demo)
+	}
+	if err := tui.Run(b, tui.Options{DemoMode: demo}); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
 func main() {
 	if len(os.Args) < 2 {
 		fmt.Println("coma: enter|exit|status|check|thaw|dry-run|install-prompt|tui")
@@ -655,8 +681,7 @@ func main() {
 	case "install-prompt":
 		os.Exit(cmdInstallPrompt(os.Args[2:]))
 	case "tui":
-		fmt.Println("COMA MODE (P2 stub) — backend first. Run `coma status --json`.")
-		os.Exit(cmdStatus(false))
+		os.Exit(cmdTUI(os.Args[2:]))
 	default:
 		fmt.Fprintln(os.Stderr, "unknown command")
 		os.Exit(1)
