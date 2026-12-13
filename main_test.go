@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -227,4 +230,47 @@ func TestParseTUIFlags(t *testing.T) {
 		t.Fatalf("got %q want empty", got)
 	}
 }
+
+func TestScrubWebhookErrAndTestDiscordBuzzMasksSecret(t *testing.T) {
+	const secret = "super-secret-token-999"
+	const webhook = "http://[::1]:badport/api/webhooks/123456/" + secret
+
+	err := scrubWebhookErr(errors.New("Post \""+webhook+"\": dial tcp"), webhook)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("scrubbed error leaked secret: %q", err.Error())
+	}
+	if !strings.Contains(err.Error(), "••••") {
+		t.Fatalf("expected masked token in error: %q", err.Error())
+	}
+
+	var b prodTUIBackend
+	buzzErr := b.TestDiscordBuzz(webhook)
+	if buzzErr == nil {
+		t.Fatal("expected error for invalid webhook URL")
+	}
+	if strings.Contains(buzzErr.Error(), secret) {
+		t.Fatalf("TestDiscordBuzz leaked secret in error: %q", buzzErr.Error())
+	}
+	if !strings.Contains(buzzErr.Error(), "••••") {
+		t.Fatalf("expected masked token in TestDiscordBuzz error: %q", buzzErr.Error())
+	}
+}
+
+func TestThawStateToQuietWriter(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing-state.json")
+	var out, errOut bytes.Buffer
+	if code := thawStateTo(missing, 1234, &out, &errOut); code != 0 {
+		t.Fatalf("got exit code %d, want 0", code)
+	}
+	if !strings.Contains(out.String(), "no state") {
+		t.Fatalf("expected output written to provided writer, got %q", out.String())
+	}
+	if code := thawStateTo(missing, 1234, io.Discard, io.Discard); code != 0 {
+		t.Fatalf("got exit code %d with io.Discard, want 0", code)
+	}
+}
+
 

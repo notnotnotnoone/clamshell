@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"sort"
@@ -155,7 +157,12 @@ func (prodTUIBackend) Enter(offline bool) error {
 }
 
 func (prodTUIBackend) Thaw() error {
-	if code := doThaw(); code != 0 {
+	var errBuf bytes.Buffer
+	code := thawCore(io.Discard, &errBuf)
+	if msg := strings.TrimSpace(errBuf.String()); msg != "" {
+		return fmt.Errorf("%s", msg)
+	}
+	if code != 0 {
 		return fmt.Errorf("thaw exited with code %d", code)
 	}
 	return nil
@@ -191,12 +198,30 @@ func (prodTUIBackend) ListWifiProfiles() []string {
 	return ssids
 }
 
+func scrubWebhookErr(err error, webhook string) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if trimmed := strings.TrimSpace(webhook); trimmed != "" {
+		masked := tui.MaskWebhook(trimmed)
+		msg = strings.ReplaceAll(msg, webhook, masked)
+		msg = strings.ReplaceAll(msg, trimmed, masked)
+		if idx := strings.Index(trimmed, "/webhooks/"); idx >= 0 {
+			if secret := trimmed[idx+len("/webhooks/"):]; secret != "" {
+				msg = strings.ReplaceAll(msg, secret, "••••")
+			}
+		}
+	}
+	return fmt.Errorf("%s", msg)
+}
+
 func (prodTUIBackend) TestDiscordBuzz(webhook string) error {
 	if strings.TrimSpace(webhook) == "" {
 		return fmt.Errorf("webhook URL is empty")
 	}
 	lim := notify.New(10 * time.Minute)
-	return lim.Send(webhook, "CLAMSHELL TEST BUZZ — Discord alerts armed.")
+	return scrubWebhookErr(lim.Send(webhook, "CLAMSHELL TEST BUZZ — Discord alerts armed."), webhook)
 }
 
 func (prodTUIBackend) ListPrompts() []tui.PromptItem {

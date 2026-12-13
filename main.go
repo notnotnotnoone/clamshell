@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -199,13 +200,17 @@ func enumerate() {
 }
 
 func doThaw() int {
-	return thawState(statePath, int(windows.GetCurrentProcessId()))
+	return thawCore(os.Stdout, os.Stderr)
 }
 
-func thawState(stPath string, selfPID int) int {
+func thawCore(out, errOut io.Writer) int {
+	return thawStateTo(statePath, int(windows.GetCurrentProcessId()), out, errOut)
+}
+
+func thawStateTo(stPath string, selfPID int, out, errOut io.Writer) int {
 	s, err := state.Read(stPath)
 	if err != nil {
-		fmt.Println("no state (nothing frozen?)")
+		fmt.Fprintln(out, "no state (nothing frozen?)")
 		return 0
 	}
 	// Resume in reverse order so child/dependent processes thaw cleanly.
@@ -217,7 +222,7 @@ func thawState(stPath string, selfPID int) int {
 	}
 	if s.OriginalPlan != "" && s.OriginalPlan != "demo" {
 		if err := power.Activate(s.OriginalPlan); err != nil {
-			fmt.Fprintln(os.Stderr, "restore plan failed:", err)
+			fmt.Fprintln(errOut, "restore plan failed:", err)
 		}
 		if s.ComaPlan != "" {
 			_ = power.Delete(s.ComaPlan)
@@ -231,7 +236,7 @@ func thawState(stPath string, selfPID int) int {
 			_ = daemonProc.Release()
 		}
 	}
-	fmt.Println("thawed, plan restored")
+	fmt.Fprintln(out, "thawed, plan restored")
 	return 0
 }
 
