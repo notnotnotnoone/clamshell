@@ -330,14 +330,13 @@ func (m Model) mainFooter() string {
 
 func (m Model) renderHeroCard(theme Theme) string {
 	sleeping := m.status.Mode != "normal"
-	artStyle := lipgloss.NewStyle().Foreground(theme.Accent)
-	wordStyle := lipgloss.NewStyle().Foreground(theme.Bright)
-	batStyle := lipgloss.NewStyle().Foreground(theme.Text)
-	errStyle := lipgloss.NewStyle().Foreground(theme.Danger)
+	artStyle := lipgloss.NewStyle().Foreground(theme.Accent).Background(theme.Surface)
+	batStyle := lipgloss.NewStyle().Foreground(theme.Text).Background(theme.Surface)
+	errStyle := lipgloss.NewStyle().Foreground(theme.Danger).Background(theme.Surface)
 
 	var b strings.Builder
 	b.WriteString(artStyle.Render(ClamshellFrame(m.lidAnm.Frame(), m.breathAnm.Phase(), sleeping)) + "\n\n")
-	b.WriteString(wordStyle.Render(Wordmark(m.status.Mode)) + "\n\n")
+	b.WriteString(RenderGradientText(Wordmark(m.status.Mode), theme) + "\n\n")
 	b.WriteString(batStyle.Render(BatteryBar(m.status.Battery, 10)) + "\n")
 
 	if m.status.Mode == "normal" && m.status.Hotspot == "missing" {
@@ -355,9 +354,11 @@ func (m Model) renderHeroCard(theme Theme) string {
 		b.WriteString("\n\n" + errStyle.Render(m.errMsg))
 	}
 
-	cardW := 36
+	cardW := 42
 	if m.status.Mode == "normal" || m.status.Mode == "deep-coma" {
-		cardW = 44
+		cardW = 60
+	} else if m.status.Mode == "critical" {
+		cardW = 52
 	}
 	return theme.CardStyle(cardW).Render(b.String())
 }

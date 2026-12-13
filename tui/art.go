@@ -54,34 +54,86 @@ func ClamshellFrame(frame int, breathPhase int, sleeping bool) string {
 	}
 }
 
-// Wordmark returns a sleek, architectural thin-line ASCII wordmark for the current mode.
+// Wordmark returns a sleek, high-craft ASCII wordmark for the current mode.
 func Wordmark(mode string) string {
 	switch mode {
 	case "coma":
 		return strings.Join([]string{
-			"┌─┐ ┌─┐ ┌┬┐ ┌─┐",
-			"│   │ │ │││ ├─┤",
-			"└─┘ └─┘ ┴ ┴ ┴ ┴",
+			" ▄████▄  ▄████▄  ██▄  ▄██  ▄████▄ ",
+			" ██  ▀▀  ██  ██  ██ ▀▀ ██  ██▄▄██ ",
+			" ▀████▀  ▀████▀  ██    ██  ██  ██ ",
 		}, "\n")
 	case "deep-coma":
 		return strings.Join([]string{
-			"┌┬┐ ┌─┐ ┌─┐ ┌─┐   ┌─┐ ┌─┐ ┌┬┐ ┌─┐",
-			" ││ ├┤  ├┤  ├─┘   │   │ │ │││ ├─┤",
-			"─┴┘ └─┘ └─┘ ┴     └─┘ └─┘ ┴ ┴ ┴ ┴",
+			" ███▄  ████ ████ ███▄    ▄███▄ ▄███▄ █▄ ▄█ ▄███▄ ",
+			" ██ ██ ██▄▄ ██▄▄ ██▄█    ██ ▀▀ ██ ██ █ ▀ █ ██▄██ ",
+			" ███▀  ██▄▄ ██▄▄ ██      ▀███▀ ▀███▀ █   █ ██ ██ ",
 		}, "\n")
 	case "critical":
 		return strings.Join([]string{
-			"┌─┐ ┬─┐ ┬ ┌┬┐ ┬ ┌─┐ ┌─┐ ┬  ",
-			"│   ├┬┘ │  │  │ │   ├─┤ │  ",
-			"└─┘ ┴└─ ┴  ┴  ┴ └─┘ ┴ ┴ ┴─┘",
+			" ▄███▄ ███▄  ██ ██████ ██ ▄███▄ ▄███▄ ██   ",
+			" ██ ▀▀ ██▄█▀ ██   ██   ██ ██ ▀▀ ██▄██ ██   ",
+			" ▀███▀ ██ ██ ██   ██   ██ ▀███▀ ██ ██ ████ ",
 		}, "\n")
 	default:
 		return strings.Join([]string{
-			"┌─┐ ┬   ┌─┐ ┌┬┐ ┌─┐ ┬ ┬ ┌─┐ ┬   ┬  ",
-			"│   │   ├─┤ │││ └─┐ ├─┤ ├┤  │   │  ",
-			"└─┘ ┴─┘ ┴ ┴ ┴ ┴ └─┘ ┴ ┴ └─┘ ┴─┘ ┴─┘",
+			" ▄███▄ ██    ▄███▄ █▄ ▄█ ▄███▄ ██ ██ ████ ██    ██   ",
+			" ██ ▀▀ ██    ██▄██ █ ▀ █ ▀███▄ █████ ██▄▄ ██    ██   ",
+			" ▀███▀ ████  ██ ██ █   █ ▀███▀ ██ ██ ██▄▄ ████  ████ ",
 		}, "\n")
 	}
+}
+
+// RenderGradientText applies a smooth horizontal gradient across each line of multi-line ASCII art
+// while preserving the card's Surface background.
+func RenderGradientText(art string, theme Theme) string {
+	var c0, c1, c2 RGB
+	switch theme.Mode {
+	case "coma":
+		c0, c1, c2 = RGB{0xF0, 0xF3, 0xF8}, RGB{0xC7, 0xCB, 0xD4}, RGB{0x8D, 0x96, 0xA4}
+	case "deep-coma":
+		c0, c1, c2 = RGB{0xF7, 0xE5, 0xC8}, RGB{0xD6, 0x94, 0x62}, RGB{0xA4, 0x56, 0x31}
+	case "critical":
+		c0, c1, c2 = RGB{0xF5, 0xE7, 0xEA}, RGB{0xC5, 0x78, 0x71}, RGB{0x9E, 0x34, 0x40}
+	default: // Kyoto dusk
+		c0, c1, c2 = RGB{0x9A, 0xB4, 0xD4}, RGB{0xF2, 0xE6, 0xD8}, RGB{0xE8, 0x9B, 0x60}
+	}
+
+	surf := parseHexRGB(string(theme.Surface))
+	lines := strings.Split(art, "\n")
+	out := make([]string, len(lines))
+	for li, line := range lines {
+		runes := []rune(line)
+		n := len(runes)
+		var b strings.Builder
+		b.Grow(n * 28)
+		for i, r := range runes {
+			t := 0.0
+			if n > 1 {
+				t = float64(i) / float64(n-1)
+			}
+			var fg RGB
+			if t < 0.5 {
+				fg = LerpRGB(c0, c1, t*2)
+			} else {
+				fg = LerpRGB(c1, c2, (t-0.5)*2)
+			}
+			fmt.Fprintf(&b, "\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm%c", fg.R, fg.G, fg.B, surf.R, surf.G, surf.B, r)
+		}
+		b.WriteString("\x1b[0m")
+		out[li] = b.String()
+	}
+	return strings.Join(out, "\n")
+}
+
+func parseHexRGB(hex string) RGB {
+	s := strings.TrimPrefix(strings.TrimSpace(hex), "#")
+	if len(s) != 6 {
+		return RGB{0x18, 0x1C, 0x22}
+	}
+	var r, g, b uint8
+	_, _ = fmt.Sscanf(s, "%02x%02x%02x", &r, &g, &b)
+	return RGB{r, g, b}
 }
 
 func BatteryBar(pct int, width int) string {
@@ -146,15 +198,15 @@ func smoothstep(edge0, edge1, x float64) float64 {
 }
 
 func fgForBg(bg RGB, kind BackdropKind) RGB {
-	lum := 0.299*float64(bg.R) + 0.587*float64(bg.G) + 0.114*float64(bg.B)
 	if kind == BackdropScanlines {
 		return AdjustBrightness(bg, -16.0)
 	}
-	// Smoothly cross-fade from subtle lighter glyphs on dark stops to subtle darker glyphs on bright stops,
-	// eliminating any hard luminance step across the gradient.
-	t := smoothstep(90.0, 195.0, lum)
-	delta := 18.0*(1.0-t) - 18.0*t
-	return AdjustBrightness(bg, delta)
+	// Always keep backdrop glyphs softly visible across the entire vertical gradient
+	// (never crossing zero contrast in the middle): blend smoothly toward bright mist
+	// so letters stay crisp on dark, mid, and light stops alike.
+	lum := 0.299*float64(bg.R) + 0.587*float64(bg.G) + 0.114*float64(bg.B)
+	strength := 0.14 + 0.18*smoothstep(140.0, 225.0, lum)
+	return LerpRGB(bg, RGB{0xFF, 0xFF, 0xFF}, strength)
 }
 
 func writeCellANSI(b *strings.Builder, fg, bg RGB, ch rune) {
