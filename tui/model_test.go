@@ -69,3 +69,54 @@ func TestModelDryRunDoesNotEnterComa(t *testing.T) {
 		t.Fatalf("expected DRY-RUN label in drawer, got:\n%s", tm.View())
 	}
 }
+
+func TestModelAnimAndBreathGuardPreventsDuplicateChains(t *testing.T) {
+	b := NewDemoBackend("normal")
+	m := NewModel(b, Options{DemoMode: "normal"})
+	tm, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 35})
+
+	// First 'v' starts an animation chain.
+	var cmd tea.Cmd
+	tm, cmd = tm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'v'}})
+	if cmd == nil {
+		t.Fatalf("expected first 'v' to schedule anim tick")
+	}
+	model := tm.(Model)
+	if !model.animating {
+		t.Fatalf("expected animating=true after first 'v'")
+	}
+
+	// Second 'v' immediately must not start a duplicate anim chain.
+	tm, cmd = tm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'v'}})
+	if cmd != nil {
+		t.Fatalf("expected second 'v' while animating to return nil cmd, got non-nil")
+	}
+
+	// Step animation to completion; once settled, animTickMsg returns nil and clears animating.
+	var lastCmd tea.Cmd
+	for i := 0; i < 15; i++ {
+		tm, lastCmd = tm.Update(animTickMsg{})
+	}
+	if lastCmd != nil {
+		t.Fatalf("expected nil cmd once animation settled, got non-nil")
+	}
+	if tm.(Model).animating {
+		t.Fatalf("expected animating=false once settled")
+	}
+
+	// Breath chain guard: NewModel in coma starts with breathing=true.
+	bc := NewDemoBackend("coma")
+	mc := NewModel(bc, Options{DemoMode: "coma"})
+	if !mc.breathing {
+		t.Fatalf("expected coma NewModel to initialize breathing=true")
+	}
+	// Thaw to normal, then breathTickMsg clears breathing and returns nil.
+	tmc, _ := mc.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
+	tmc, cmd = tmc.Update(breathTickMsg{})
+	if cmd != nil {
+		t.Fatalf("expected breathTickMsg in normal mode to return nil cmd")
+	}
+	if tmc.(Model).breathing {
+		t.Fatalf("expected breathing=false after breathTickMsg in normal mode")
+	}
+}

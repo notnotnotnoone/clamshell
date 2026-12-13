@@ -41,6 +41,8 @@ type Model struct {
 	drawerAnm DrawerAnim
 	lidAnm    LidAnim
 	breathAnm BreathAnim
+	animating bool
+	breathing bool
 	wizard    WizardModel
 	prompts   PromptsModel
 }
@@ -60,6 +62,7 @@ func NewModel(b Backend, opts Options) Model {
 		m.lidAnm.Snap(0)
 	} else {
 		m.lidAnm.Snap(3)
+		m.breathing = true
 	}
 	if _, ok := b.LoadSetupConfig(); !ok && opts.DemoMode == "" {
 		m.screen = screenWizard
@@ -70,10 +73,26 @@ func NewModel(b Backend, opts Options) Model {
 
 func (m Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{schedulePoll()}
-	if m.status.Mode != "normal" {
+	if m.breathing {
 		cmds = append(cmds, scheduleBreath())
 	}
 	return tea.Batch(cmds...)
+}
+
+func (m *Model) startAnim() tea.Cmd {
+	if m.animating {
+		return nil
+	}
+	m.animating = true
+	return scheduleAnim()
+}
+
+func (m *Model) startBreath() tea.Cmd {
+	if m.breathing {
+		return nil
+	}
+	m.breathing = true
+	return scheduleBreath()
 }
 
 func scheduleAnim() tea.Cmd {
@@ -102,6 +121,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if dActive || lActive {
 			return m, scheduleAnim()
 		}
+		m.animating = false
 		return m, nil
 
 	case breathTickMsg:
@@ -109,6 +129,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.breathAnm.Step()
 			return m, scheduleBreath()
 		}
+		m.breathing = false
 		return m, nil
 
 	case pollTickMsg:
@@ -121,10 +142,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds := []tea.Cmd{schedulePoll()}
 		if prevMode == "normal" && m.status.Mode != "normal" {
 			m.lidAnm.Close()
-			cmds = append(cmds, scheduleAnim(), scheduleBreath())
+			cmds = append(cmds, m.startAnim(), m.startBreath())
 		} else if prevMode != "normal" && m.status.Mode == "normal" {
 			m.lidAnm.Open()
-			cmds = append(cmds, scheduleAnim())
+			cmds = append(cmds, m.startAnim())
 		}
 		return m, tea.Batch(cmds...)
 	}
@@ -167,14 +188,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.vitals = m.backend.InspectVitals(false)
 				m.drawer.SetVitals(m.vitals, false)
 			}
-			return m, scheduleAnim()
+			return m, m.startAnim()
 		case "d":
 			if m.status.Mode == "normal" {
 				m.dryRun = true
 				m.vitals = m.backend.InspectVitals(true)
 				m.drawer.SetVitals(m.vitals, true)
 				m.drawerAnm.SetOpen(true)
-				return m, scheduleAnim()
+				return m, m.startAnim()
 			}
 		case "e":
 			if m.status.Mode == "normal" {
@@ -186,7 +207,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.dryRun = false
 				m.status = m.backend.Status()
 				m.lidAnm.Close()
-				return m, tea.Batch(scheduleAnim(), scheduleBreath())
+				return m, tea.Batch(m.startAnim(), m.startBreath())
 			}
 		case "o":
 			if m.status.Mode == "normal" {
@@ -198,7 +219,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.dryRun = false
 				m.status = m.backend.Status()
 				m.lidAnm.Close()
-				return m, tea.Batch(scheduleAnim(), scheduleBreath())
+				return m, tea.Batch(m.startAnim(), m.startBreath())
 			}
 		case "t":
 			if m.status.Mode != "normal" {
@@ -209,7 +230,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				m.status = m.backend.Status()
 				m.lidAnm.Open()
-				return m, scheduleAnim()
+				return m, m.startAnim()
 			}
 		case "p":
 			m.prompts = NewPromptsModel(m.backend)
