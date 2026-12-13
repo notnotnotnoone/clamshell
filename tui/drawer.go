@@ -50,6 +50,7 @@ func (d *DrawerModel) SetSize(w, h int) {
 func (d *DrawerModel) SetVitals(v VitalsSnapshot, dryRun bool) {
 	d.vitals = v
 	d.dryRun = dryRun
+	d.vp.SetContent(renderVitalsBody(v, dryRun, ThemeForMode("coma")))
 }
 
 func (d DrawerModel) Update(msg tea.Msg) (DrawerModel, tea.Cmd) {

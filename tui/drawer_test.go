@@ -3,6 +3,8 @@ package tui
 import (
 	"strings"
 	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func TestDrawerRendersAllSections(t *testing.T) {
@@ -58,5 +60,31 @@ func TestComposeHeroAndDrawerSplitVsVertical(t *testing.T) {
 	}
 	if !strings.Contains(narrow, "DRAWER_LINE_1") {
 		t.Fatalf("expected drawer visible at width 80")
+	}
+}
+
+func TestDrawerScrollsDownToLowerSections(t *testing.T) {
+	d := NewDrawer()
+	d.SetSize(44, 18)
+	v := NewDemoBackend("coma").InspectVitals(false)
+	d.SetVitals(v, false)
+
+	initial := d.View(ThemeForMode("coma"))
+	if strings.Contains(initial, "POWER") {
+		t.Fatalf("expected POWER to be below initial 14-line viewport, got:\n%s", initial)
+	}
+
+	for i := 0; i < 12; i++ {
+		d, _ = d.Update(tea.KeyMsg{Type: tea.KeyDown})
+	}
+	if d.vp.YOffset == 0 {
+		t.Fatalf("expected YOffset to advance after KeyDown, stayed at 0")
+	}
+
+	scrolled := d.View(ThemeForMode("deep-coma"))
+	for _, want := range []string{"Pixel_HS", "POWER"} {
+		if !strings.Contains(scrolled, want) {
+			t.Errorf("expected scrolled drawer to contain %q, got:\n%s", want, scrolled)
+		}
 	}
 }
