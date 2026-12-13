@@ -407,23 +407,69 @@ func renderFloatingLine(hl HeroLine, theme Theme, bg RGB) (string, int) {
 	}
 }
 
-// RenderFloatingHero renders the hero lines directly over the full-screen 5-stop gradient with ZERO surrounding black box.
+// frostedGlassBG blends the row's live vertical gradient with a subtle dark tint so the
+// gradient flows smoothly right through the centered card like frosted glass (no flat black box).
+func frostedGlassBG(rowBG RGB, theme Theme) RGB {
+	tint := parseHexRGB(string(theme.Surface))
+	return LerpRGB(rowBG, tint, 0.42)
+}
+
+func frostedBorderFG(rowBG RGB) RGB {
+	lum := 0.299*float64(rowBG.R) + 0.587*float64(rowBG.G) + 0.114*float64(rowBG.B)
+	if lum > 155 {
+		return LerpRGB(rowBG, RGB{0xFF, 0xFF, 0xFF}, 0.42)
+	}
+	return LerpRGB(rowBG, RGB{0xFF, 0xFF, 0xFF}, 0.28)
+}
+
+// RenderFloatingHero renders the hero inside a frosted-glass rounded box whose interior and border
+// continuously inherit each row's 5-stop vertical gradient (integrated with the gradient, no black box).
 func RenderFloatingHero(theme Theme, ripple RippleState, lines []HeroLine, footer string, width, height int) string {
 	if width <= 0 || height <= 0 {
 		return ""
 	}
-	fgH := len(lines)
-	startY := (height - fgH) / 2
-	if footer != "" && height > fgH+6 {
-		startY = (height-fgH)/2 - 1
+
+	// Compute tight inner width from the widest hero line + 3 cols horizontal breathing room each side.
+	maxLineW := 26
+	for _, hl := range lines {
+		w := lipgloss.Width(hl.Text)
+		if hl.Kind == "pill" {
+			w += 4
+		} else if hl.Kind == "badge" {
+			w += 2
+		}
+		if w > maxLineW {
+			maxLineW = w
+		}
+	}
+	innerW := maxLineW + 6
+	boxW := innerW + 2 // left + right border
+	if boxW > width-2 {
+		boxW = width - 2
+		innerW = boxW - 2
+	}
+	// Total box height: top border + top pad + len(lines) + bottom pad + bottom border
+	boxH := len(lines) + 4
+
+	startY := (height - boxH) / 2
+	if footer != "" && height > boxH+6 {
+		startY = (height-boxH)/2 - 1
 	}
 	if startY < 0 {
 		startY = 0
 	}
+	startX := (width - boxW) / 2
+	if startX < 0 {
+		startX = 0
+	}
+	endX := startX + boxW
+	if endX > width {
+		endX = width
+	}
 
 	footerRow := height - 2
-	if footerRow <= startY+fgH {
-		footerRow = startY + fgH + 1
+	if footerRow <= startY+boxH {
+		footerRow = startY + boxH + 1
 	}
 	if footerRow >= height {
 		footerRow = height - 1
@@ -431,25 +477,44 @@ func RenderFloatingHero(theme Theme, ripple RippleState, lines []HeroLine, foote
 
 	out := make([]string, height)
 	for y := 0; y < height; y++ {
-		if y >= startY && y < startY+fgH {
-			hl := lines[y-startY]
-			if hl.Kind == "blank" || hl.Text == "" {
-				out[y] = renderBackdropSpan(theme, ripple, y, 0, width, width, height)
-				continue
+		if y >= startY && y < startY+boxH {
+			relY := y - startY
+			rowBG := rowGradientBG(theme, ripple, y, height)
+			glassBG := frostedGlassBG(rowBG, theme)
+			bdrFG := frostedBorderFG(rowBG)
+
+			var boxRow string
+			switch {
+			case relY == 0:
+				boxRow = fmt.Sprintf("\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm╭%s╮\x1b[0m",
+					bdrFG.R, bdrFG.G, bdrFG.B, glassBG.R, glassBG.G, glassBG.B, strings.Repeat("─", innerW))
+			case relY == boxH-1:
+				boxRow = fmt.Sprintf("\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm╰%s╯\x1b[0m",
+					bdrFG.R, bdrFG.G, bdrFG.B, glassBG.R, glassBG.G, glassBG.B, strings.Repeat("─", innerW))
+			case relY == 1 || relY == boxH-2:
+				boxRow = fmt.Sprintf("\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm│%s│\x1b[0m",
+					bdrFG.R, bdrFG.G, bdrFG.B, glassBG.R, glassBG.G, glassBG.B, strings.Repeat(" ", innerW))
+			default:
+				hl := lines[relY-2]
+				rendered, lineW := renderFloatingLine(hl, theme, glassBG)
+				padL := (innerW - lineW) / 2
+				if padL < 0 {
+					padL = 0
+				}
+				padR := innerW - lineW - padL
+				if padR < 0 {
+					padR = 0
+				}
+				bdr := fmt.Sprintf("\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm│\x1b[0m",
+					bdrFG.R, bdrFG.G, bdrFG.B, glassBG.R, glassBG.G, glassBG.B)
+				fillL := fmt.Sprintf("\x1b[48;2;%d;%d;%dm%s\x1b[0m", glassBG.R, glassBG.G, glassBG.B, strings.Repeat(" ", padL))
+				fillR := fmt.Sprintf("\x1b[48;2;%d;%d;%dm%s\x1b[0m", glassBG.R, glassBG.G, glassBG.B, strings.Repeat(" ", padR))
+				boxRow = bdr + fillL + rendered + fillR + bdr
 			}
-			bg := rowGradientBG(theme, ripple, y, height)
-			rendered, lineW := renderFloatingLine(hl, theme, bg)
-			lineStart := (width - lineW) / 2
-			if lineStart < 0 {
-				lineStart = 0
-			}
-			lineEnd := lineStart + lineW
-			if lineEnd > width {
-				lineEnd = width
-			}
-			left := renderBackdropSpan(theme, ripple, y, 0, lineStart, width, height)
-			right := renderBackdropSpan(theme, ripple, y, lineEnd, width, width, height)
-			out[y] = left + rendered + right
+
+			left := renderBackdropSpan(theme, ripple, y, 0, startX, width, height)
+			right := renderBackdropSpan(theme, ripple, y, endX, width, width, height)
+			out[y] = left + boxRow + right
 			continue
 		}
 
