@@ -1,0 +1,13 @@
+{
+  "hotspotName": "Pixel_HS",
+  "discordWebhook": "https://discord.com/api/webhooks/REPLACE_ME",
+  "weakDbm": -70,
+  "loopSec": 30,
+  "holdPingSec": 80,
+  "zombieNormalSec": 180,
+  "zombieDeepSec": 60,
+  "batteryDeep": 20,
+  "batteryCritical": 10,
+  "cpuComa": 25,
+  "cpuDeep": 15
+}
