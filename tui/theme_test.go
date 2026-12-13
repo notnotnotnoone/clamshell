@@ -4,16 +4,17 @@ import "testing"
 
 func TestThemeForMode(t *testing.T) {
 	cases := []struct {
-		mode     string
-		wantName string
-		wantBg   BackdropKind
-		wantSurf string
+		mode      string
+		wantName  string
+		wantBg    BackdropKind
+		wantStop0 string
+		wantStop4 string
 	}{
-		{"normal", "Moon haze", BackdropGrain, "#23262E"},
-		{"coma", "Snow country", BackdropASCIIRamp, "#252A32"},
-		{"deep-coma", "Autumn ridge", BackdropDiamonds, "#24180F"},
-		{"critical", "Shrine gate", BackdropScanlines, "#10121E"},
-		{"unknown", "Moon haze", BackdropGrain, "#23262E"},
+		{"normal", "Kyoto dusk", BackdropDigits, "#0A162B", "#D56D37"},
+		{"coma", "Snow country", BackdropASCIIRamp, "#D5DADF", "#252A32"},
+		{"deep-coma", "Autumn ridge", BackdropDiamonds, "#24180F", "#EACB9D"},
+		{"critical", "Shrine gate", BackdropScanlines, "#10121E", "#E2C9CE"},
+		{"unknown", "Kyoto dusk", BackdropDigits, "#0A162B", "#D56D37"},
 	}
 	for _, tc := range cases {
 		got := ThemeForMode(tc.mode)
@@ -23,8 +24,11 @@ func TestThemeForMode(t *testing.T) {
 		if got.Backdrop != tc.wantBg {
 			t.Errorf("mode %q: Backdrop=%q want %q", tc.mode, got.Backdrop, tc.wantBg)
 		}
-		if string(got.Surface) != tc.wantSurf {
-			t.Errorf("mode %q: Surface=%q want %q", tc.mode, got.Surface, tc.wantSurf)
+		if got.GradientAt(0).Hex() != tc.wantStop0 {
+			t.Errorf("mode %q: top stop=%s want %s", tc.mode, got.GradientAt(0).Hex(), tc.wantStop0)
+		}
+		if got.GradientAt(1).Hex() != tc.wantStop4 {
+			t.Errorf("mode %q: bottom stop=%s want %s", tc.mode, got.GradientAt(1).Hex(), tc.wantStop4)
 		}
 		if got.CardStyle(32).Render("hi") == "" {
 			t.Errorf("mode %q: CardStyle rendered empty", tc.mode)

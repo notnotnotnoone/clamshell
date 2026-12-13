@@ -77,3 +77,33 @@ func TestLidAnimCloseAndOpen(t *testing.T) {
 		t.Fatalf("expected settled open frame 0, got frame=%d active=%v", l.Frame(), l.Active())
 	}
 }
+
+func TestRippleAnimPulsesThenExpandsAndSettles(t *testing.T) {
+	var r RippleAnim
+	r.Trigger(ThemeForMode("normal"), ThemeForMode("coma"))
+	if !r.Active() {
+		t.Fatal("expected RippleAnim active after Trigger")
+	}
+
+	// Early step is in pulse phase (RadiusNorm == 0, Pulse > 0).
+	r.Step(70 * time.Millisecond)
+	st := r.State()
+	if !st.Active || st.RadiusNorm != 0 || st.Pulse <= 0 {
+		t.Fatalf("expected active pulse phase, got %+v", st)
+	}
+
+	// Mid expansion phase has RadiusNorm > 0.
+	r.Step(350 * time.Millisecond)
+	st = r.State()
+	if !st.Active || st.RadiusNorm <= 0 {
+		t.Fatalf("expected active radial expansion phase, got %+v", st)
+	}
+
+	// After full duration, settles and stops ticking.
+	for i := 0; i < 30 && r.Active(); i++ {
+		r.Step(33 * time.Millisecond)
+	}
+	if r.Active() {
+		t.Fatal("expected RippleAnim to settle and stop ticking")
+	}
+}

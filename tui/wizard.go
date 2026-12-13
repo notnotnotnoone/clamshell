@@ -9,6 +9,8 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
+const maxVisibleWifi = 7
+
 type WizardModel struct {
 	backend  Backend
 	step     int // 0=hotspot, 1=webhook, 2=prompts
@@ -18,6 +20,7 @@ type WizardModel struct {
 	profIdx  int
 	prompts  PromptsModel
 	buzzMsg  string
+	buzzErr  bool
 	errMsg   string
 }
 
@@ -49,6 +52,18 @@ func NewWizardModel(b Backend) WizardModel {
 	}
 }
 
+func (w WizardModel) saveAndFinish() (WizardModel, tea.Cmd, bool) {
+	cfg := SetupConfig{
+		HotspotName:    strings.TrimSpace(w.hsInput.Value()),
+		DiscordWebhook: strings.TrimSpace(w.whInput.Value()),
+	}
+	if err := w.backend.SaveSetupConfig(cfg); err != nil {
+		w.errMsg = fmt.Sprintf("save failed: %v", err)
+		return w, nil, false
+	}
+	return w, nil, true
+}
+
 func (w WizardModel) Update(msg tea.Msg) (WizardModel, tea.Cmd, bool) {
 	k, isKey := msg.(tea.KeyMsg)
 
@@ -58,13 +73,13 @@ func (w WizardModel) Update(msg tea.Msg) (WizardModel, tea.Cmd, bool) {
 			switch k.String() {
 			case "esc":
 				return w, nil, true
-			case "down":
+			case "down", "tab":
 				if len(w.profiles) > 0 {
 					w.profIdx = (w.profIdx + 1) % len(w.profiles)
 					w.hsInput.SetValue(w.profiles[w.profIdx])
 					return w, nil, false
 				}
-			case "up":
+			case "up", "shift+tab":
 				if len(w.profiles) > 0 {
 					if w.profIdx <= 0 {
 						w.profIdx = len(w.profiles) - 1
@@ -99,10 +114,12 @@ func (w WizardModel) Update(msg tea.Msg) (WizardModel, tea.Cmd, bool) {
 				w.hsInput.Focus()
 				return w, nil, false
 			case "ctrl+b":
-				if err := w.backend.TestDiscordBuzz(w.whInput.Value()); err != nil {
+				if err := w.backend.TestDiscordBuzz(strings.TrimSpace(w.whInput.Value())); err != nil {
 					w.buzzMsg = fmt.Sprintf("✕ %v", err)
+					w.buzzErr = true
 				} else {
 					w.buzzMsg = "✓ buzz sent"
+					w.buzzErr = false
 				}
 				return w, nil, false
 			case "enter":
@@ -117,33 +134,42 @@ func (w WizardModel) Update(msg tea.Msg) (WizardModel, tea.Cmd, bool) {
 		w.whInput, cmd = w.whInput.Update(msg)
 		return w, cmd, false
 
-	default: // step 2: prompts + save
+	default: // step 2: prompts + explicit skip
+		if isKey && k.String() == "s" {
+			return w.saveAndFinish()
+		}
 		var cmd tea.Cmd
 		var done bool
 		w.prompts, cmd, done = w.prompts.Update(msg)
 		if done {
-			cfg := SetupConfig{
-				HotspotName:    strings.TrimSpace(w.hsInput.Value()),
-				DiscordWebhook: strings.TrimSpace(w.whInput.Value()),
-			}
-			if err := w.backend.SaveSetupConfig(cfg); err != nil {
-				w.errMsg = fmt.Sprintf("save failed: %v", err)
-				return w, nil, false
-			}
-			return w, nil, true
+			return w.saveAndFinish()
 		}
 		return w, cmd, false
 	}
 }
 
-func (w WizardModel) View(theme Theme) string {
+func (w WizardModel) FooterText() string {
+	switch w.step {
+	case 0:
+		if len(w.profiles) > 0 {
+			return "↑/↓ cycle wi-fi"
+		}
+		return ""
+	case 1:
+		return "ctrl+b test buzz"
+	default:
+		return "a all     c copy     s skip"
+	}
+}
+
+func (w WizardModel) ViewCard(theme Theme) string {
 	title := lipgloss.NewStyle().Foreground(theme.Bright).Bold(true)
 	dim := lipgloss.NewStyle().Foreground(theme.Muted)
 	accent := lipgloss.NewStyle().Foreground(theme.Accent)
+	sel := lipgloss.NewStyle().Foreground(theme.Bright).Bold(true)
 	errSt := lipgloss.NewStyle().Foreground(theme.Danger)
 
 	var body strings.Builder
-	var footer string
 
 	switch w.step {
 	case 0:
@@ -151,19 +177,26 @@ func (w WizardModel) View(theme Theme) string {
 		body.WriteString(title.Render("HOTSPOT NAME") + "\n\n")
 		body.WriteString(w.hsInput.View() + "\n")
 		if len(w.profiles) > 0 {
-			body.WriteString("\n" + dim.Render("Detected Wi-Fi (↑/↓ to pick):") + "\n")
-			for i, p := range w.profiles {
-				prefix := "  "
+			counter := fmt.Sprintf("Wi-Fi (%d)", len(w.profiles))
+			if w.profIdx >= 0 {
+				counter = fmt.Sprintf("Wi-Fi (%d/%d)", w.profIdx+1, len(w.profiles))
+			}
+			body.WriteString("\n" + dim.Render(counter) + "\n")
+			start, end := wifiWindow(len(w.profiles), w.profIdx, maxVisibleWifi)
+			for i := start; i < end; i++ {
 				if i == w.profIdx {
-					prefix = "› "
+					body.WriteString(sel.Render("› "+w.profiles[i]) + "\n")
+				} else {
+					body.WriteString(dim.Render("  "+w.profiles[i]) + "\n")
 				}
-				body.WriteString(dim.Render(prefix+p) + "\n")
+			}
+			if end < len(w.profiles) {
+				body.WriteString(dim.Render(fmt.Sprintf("  … +%d more", len(w.profiles)-end)) + "\n")
 			}
 		}
 		if w.errMsg != "" {
 			body.WriteString("\n" + errSt.Render(w.errMsg))
 		}
-		footer = "enter next · ↑/↓ pick wi-fi · esc cancel"
 
 	case 1:
 		body.WriteString(dim.Render("SETUP · 2/3") + "\n")
@@ -173,24 +206,47 @@ func (w WizardModel) View(theme Theme) string {
 			body.WriteString("\n" + dim.Render("Saved as: "+MaskWebhook(v)))
 		}
 		if w.buzzMsg != "" {
-			body.WriteString("\n" + accent.Render(w.buzzMsg))
+			st := accent
+			if w.buzzErr {
+				st = errSt
+			}
+			body.WriteString("\n" + st.Render(w.buzzMsg))
 		}
-		footer = "enter next · ctrl+b send test buzz · esc back"
 
 	default:
 		body.WriteString(dim.Render("SETUP · 3/3") + "\n")
 		body.WriteString(title.Render("AGENT PROMPTS") + "\n\n")
-		body.WriteString(w.prompts.View(theme, true))
+		body.WriteString(w.prompts.ViewCard(theme, true))
+		body.WriteString("\n" + theme.PillStyle(false).Render("s · skip & finish"))
 		if w.errMsg != "" {
 			body.WriteString("\n" + errSt.Render(w.errMsg))
 		}
-		footer = "enter install · a all · c copy · esc save & finish"
 	}
 
 	width := 48
 	if w.step == 2 {
 		width = 56
 	}
-	card := theme.CardStyle(width).Align(lipgloss.Left).Render(strings.TrimRight(body.String(), "\n"))
-	return lipgloss.JoinVertical(lipgloss.Center, card, "", theme.FooterStyle().Render(footer))
+	return theme.CardStyle(width).Align(lipgloss.Left).Render(strings.TrimRight(body.String(), "\n"))
+}
+
+func (w WizardModel) View(theme Theme) string {
+	return w.ViewCard(theme)
+}
+
+func wifiWindow(total, cur, limit int) (int, int) {
+	if total <= limit {
+		return 0, total
+	}
+	if cur < 0 {
+		return 0, limit
+	}
+	start := cur - limit/2
+	if start < 0 {
+		start = 0
+	}
+	if start+limit > total {
+		start = total - limit
+	}
+	return start, start + limit
 }

@@ -38,10 +38,10 @@ func TestWizardCompletesAndSavesConfig(t *testing.T) {
 		t.Fatalf("expected step 3/3, got:\n%s", w.View(ThemeForMode("normal")))
 	}
 
-	// Step 3: press Esc to finish and save.
-	_, _, done = w.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	// Step 3: press 's' to skip prompts, save, and finish.
+	_, _, done = w.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
 	if !done {
-		t.Fatal("expected wizard finished on step 3 Esc")
+		t.Fatal("expected wizard finished on step 3 's' skip")
 	}
 	saved, ok := b.LoadSetupConfig()
 	if !ok || saved.HotspotName != "MyPhone_HS" {

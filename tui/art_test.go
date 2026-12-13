@@ -37,8 +37,8 @@ func TestBatteryBar(t *testing.T) {
 	if !strings.Contains(got, "50%") {
 		t.Errorf("expected 50%% in %q", got)
 	}
-	if !strings.Contains(got, "▓") || !strings.Contains(got, "░") {
-		t.Errorf("expected filled and empty blocks in %q", got)
+	if !strings.Contains(got, "━") || !strings.Contains(got, "─") {
+		t.Errorf("expected thin bar glyphs in %q", got)
 	}
 	unk := BatteryBar(-1, 10)
 	if !strings.Contains(unk, "--%") {

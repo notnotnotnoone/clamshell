@@ -1,10 +1,15 @@
 package tui
 
-import "time"
+import (
+	"math"
+	"time"
+)
 
 const (
 	drawerDuration = 220 * time.Millisecond
 	lidStepDelay   = 80 * time.Millisecond
+	pulseDuration  = 280 * time.Millisecond
+	rippleDuration = 460 * time.Millisecond
 )
 
 func CubicOut(t float64) float64 {
@@ -41,8 +46,8 @@ func (a *DrawerAnim) Progress() float64 {
 }
 
 func (a *DrawerAnim) Step(dt time.Duration) bool {
-	if !a.active {
-		return false
+	if !a.active || dt <= 0 {
+		return a.active
 	}
 	delta := float64(dt) / float64(drawerDuration)
 	if a.open {
@@ -97,8 +102,8 @@ func (l *LidAnim) Open() {
 }
 
 func (l *LidAnim) Step(dt time.Duration) bool {
-	if !l.active {
-		return false
+	if !l.active || dt <= 0 {
+		return l.active
 	}
 	l.elapsed += dt
 	for l.elapsed >= lidStepDelay && l.active {
@@ -121,3 +126,66 @@ type BreathAnim struct {
 
 func (b *BreathAnim) Phase() int { return b.phase }
 func (b *BreathAnim) Step()      { b.phase = (b.phase + 1) % 3 }
+
+// RippleState is a read-only snapshot passed into the scene renderer.
+type RippleState struct {
+	Active     bool
+	FromTheme  Theme
+	ToTheme    Theme
+	Pulse      float64 // [0, 1] brightness pulse during the 2-pulse pre-wave
+	RadiusNorm float64 // [0, 1.25] normalized radial expansion (0 during pulse phase)
+}
+
+// RippleAnim drives the 2-pulse + radial-wave shutdown/wake gradient transition.
+type RippleAnim struct {
+	active  bool
+	elapsed time.Duration
+	from    Theme
+	to      Theme
+}
+
+func (r *RippleAnim) Trigger(from, to Theme) {
+	r.from = from
+	r.to = to
+	r.elapsed = 0
+	r.active = true
+}
+
+func (r RippleAnim) Active() bool { return r.active }
+
+func (r *RippleAnim) Step(dt time.Duration) bool {
+	if !r.active || dt <= 0 {
+		return r.active
+	}
+	r.elapsed += dt
+	if r.elapsed >= pulseDuration+rippleDuration {
+		r.active = false
+	}
+	return r.active
+}
+
+func (r *RippleAnim) State() RippleState {
+	if !r.active {
+		return RippleState{}
+	}
+	if r.elapsed < pulseDuration {
+		t := float64(r.elapsed) / float64(pulseDuration)
+		// Two crisp pulses: sin^2(2 * pi * t) peaks twice at t=0.25 and t=0.75.
+		s := math.Sin(2 * math.Pi * t)
+		return RippleState{
+			Active:     true,
+			FromTheme:  r.from,
+			ToTheme:    r.to,
+			Pulse:      s * s,
+			RadiusNorm: 0,
+		}
+	}
+	t := float64(r.elapsed-pulseDuration) / float64(rippleDuration)
+	return RippleState{
+		Active:     true,
+		FromTheme:  r.from,
+		ToTheme:    r.to,
+		Pulse:      0,
+		RadiusNorm: CubicOut(t) * 1.25,
+	}
+}

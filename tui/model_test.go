@@ -29,8 +29,11 @@ func TestModelMinimalComaViewAndDrawerToggle(t *testing.T) {
 	if !strings.Contains(closedView, "78%") {
 		t.Fatalf("expected battery %% in closed view, got:\n%s", closedView)
 	}
-	if !strings.Contains(closedView, "v vitals · p prompts · s setup · q") {
+	if !strings.Contains(closedView, "v vitals     p prompts     s setup     q") {
 		t.Fatalf("expected whisper footer in closed view, got:\n%s", closedView)
+	}
+	if strings.Contains(closedView, "demo:") {
+		t.Fatalf("expected no demo: prefix in clamshell mode footer")
 	}
 	if strings.Contains(closedView, "PROTECTED WORKLOAD") {
 		t.Fatalf("drawer should be hidden by default")
@@ -116,7 +119,18 @@ func TestModelAnimAndBreathGuardPreventsDuplicateChains(t *testing.T) {
 	if cmd != nil {
 		t.Fatalf("expected breathTickMsg in normal mode to return nil cmd")
 	}
-	if tmc.(Model).breathing {
-		t.Fatalf("expected breathing=false after breathTickMsg in normal mode")
+	// Press 'e' from normal triggers ripple + coma mode.
+	bn := NewDemoBackend("normal")
+	mn := NewModel(bn, Options{})
+	tmn, _ := mn.Update(tea.WindowSizeMsg{Width: 120, Height: 35})
+	tmn, cmd = tmn.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+	if cmd == nil {
+		t.Fatalf("expected 'e' to trigger ripple + lid animation")
+	}
+	if !tmn.(Model).rippleAnm.Active() {
+		t.Fatalf("expected ripple animation active after pressing 'e'")
+	}
+	if bn.Status().Mode != "coma" {
+		t.Fatalf("expected mode coma after 'e', got %q", bn.Status().Mode)
 	}
 }

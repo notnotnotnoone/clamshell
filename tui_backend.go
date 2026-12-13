@@ -148,11 +148,33 @@ func (prodTUIBackend) Enter(offline bool) error {
 	if err != nil {
 		return err
 	}
+	var errBuf bytes.Buffer
 	cmd := exec.Command(exe, args...)
+	cmd.Stderr = &errBuf
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	time.Sleep(350 * time.Millisecond)
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		select {
+		case err := <-done:
+			if msg := strings.TrimSpace(errBuf.String()); msg != "" {
+				return fmt.Errorf("%s", msg)
+			}
+			if err != nil {
+				return err
+			}
+			return nil
+		default:
+		}
+		if _, err := os.Stat(statePath); err == nil {
+			return nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	return nil
 }
 
@@ -191,11 +213,7 @@ func (prodTUIBackend) SaveSetupConfig(sc tui.SetupConfig) error {
 }
 
 func (prodTUIBackend) ListWifiProfiles() []string {
-	ssids, err := netx.ScanVisible()
-	if err != nil {
-		return nil
-	}
-	return ssids
+	return netx.ListAllWiFi()
 }
 
 func scrubWebhookErr(err error, webhook string) error {

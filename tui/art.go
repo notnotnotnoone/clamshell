@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -17,6 +18,9 @@ func ClamshellFrame(frame int, breathPhase int, sleeping bool) string {
 	}
 	if frame > 3 {
 		frame = 3
+	}
+	if breathPhase < 0 {
+		breathPhase = 0
 	}
 	zzz := "     "
 	if sleeping && frame == 3 {
@@ -50,27 +54,32 @@ func ClamshellFrame(frame int, breathPhase int, sleeping bool) string {
 	}
 }
 
+// Wordmark returns a sleek, architectural thin-line ASCII wordmark for the current mode.
 func Wordmark(mode string) string {
 	switch mode {
 	case "coma":
 		return strings.Join([]string{
-			"▄▀▀ ▄▀▄ █▄ ▄█ ▄▀▄",
-			"▀▄▄ ▀▄▀ █ ▀ █ █▀█",
+			"┌─┐ ┌─┐ ┌┬┐ ┌─┐",
+			"│   │ │ │││ ├─┤",
+			"└─┘ └─┘ ┴ ┴ ┴ ┴",
 		}, "\n")
 	case "deep-coma":
 		return strings.Join([]string{
-			"█▀▄ █▀▀ █▀▀ █▀▄   ▄▀▀ ▄▀▄ █▄ ▄█ ▄▀▄",
-			"█▄▀ █▄▄ █▄▄ █▀▀   ▀▄▄ ▀▄▀ █ ▀ █ █▀█",
+			"┌┬┐ ┌─┐ ┌─┐ ┌─┐   ┌─┐ ┌─┐ ┌┬┐ ┌─┐",
+			" ││ ├┤  ├┤  ├─┘   │   │ │ │││ ├─┤",
+			"─┴┘ └─┘ └─┘ ┴     └─┘ └─┘ ┴ ┴ ┴ ┴",
 		}, "\n")
 	case "critical":
 		return strings.Join([]string{
-			"▄▀▀ █▀▄ █ ▀█▀ █ ▄▀▀ ▄▀▄ █  ",
-			"▀▄▄ █▀▄ █  █  █ ▀▄▄ █▀█ █▄▄",
+			"┌─┐ ┬─┐ ┬ ┌┬┐ ┬ ┌─┐ ┌─┐ ┬  ",
+			"│   ├┬┘ │  │  │ │   ├─┤ │  ",
+			"└─┘ ┴└─ ┴  ┴  ┴ └─┘ ┴ ┴ ┴─┘",
 		}, "\n")
 	default:
 		return strings.Join([]string{
-			"▄▀▀ █   ▄▀▄ █▄ ▄█ ▄▀▀ █▄█ █▀▀ █   █  ",
-			"▀▄▄ █▄▄ █▀█ █ ▀ █ ▄██ █ █ █▄▄ █▄▄ █▄▄",
+			"┌─┐ ┬   ┌─┐ ┌┬┐ ┌─┐ ┬ ┬ ┌─┐ ┬   ┬  ",
+			"│   │   ├─┤ │││ └─┐ ├─┤ ├┤  │   │  ",
+			"└─┘ ┴─┘ ┴ ┴ ┴ ┴ └─┘ ┴ ┴ └─┘ ┴─┘ ┴─┘",
 		}, "\n")
 	}
 }
@@ -80,36 +89,20 @@ func BatteryBar(pct int, width int) string {
 		width = 4
 	}
 	if pct < 0 {
-		return "--%  " + strings.Repeat("░", width)
+		return "--%   " + strings.Repeat("─", width)
 	}
 	if pct > 100 {
 		pct = 100
 	}
 	filled := (pct * width) / 100
-	return fmt.Sprintf("%3d%%  %s%s", pct, strings.Repeat("▓", filled), strings.Repeat("░", width-filled))
+	return fmt.Sprintf("%d%%   %s%s", pct, strings.Repeat("━", filled), strings.Repeat("─", width-filled))
 }
 
-var asciiRamp = []rune{'.', ':', '-', '=', '+', '*', '#', '%', '@'}
+var asciiRamp = []rune{'@', '%', '#', '*', '+', '=', '-', ':', '.'}
+var digitGlyphs = []rune{'0', '1', '2', '3', '4', '5', '6', '7', '8', '9'}
+var waveGlyphs = []rune{'░', '▒', '▓', '▒', '░'}
 
-// RenderBackdrop generates a low-contrast full-viewport ASCII texture matching the theme.
-func RenderBackdrop(theme Theme, width, height int) string {
-	if width <= 0 || height <= 0 {
-		return ""
-	}
-	style := lipgloss.NewStyle().Foreground(theme.Muted).Background(theme.Surface)
-	lines := make([]string, height)
-	for y := 0; y < height; y++ {
-		var b strings.Builder
-		b.Grow(width)
-		for x := 0; x < width; x++ {
-			b.WriteRune(backdropChar(theme.Backdrop, x, y, width, height))
-		}
-		lines[y] = style.Render(b.String())
-	}
-	return strings.Join(lines, "\n")
-}
-
-func backdropChar(kind BackdropKind, x, y, w, h int) rune {
+func backdropChar(kind BackdropKind, x, y, h int) rune {
 	switch kind {
 	case BackdropASCIIRamp:
 		if (x+y)%2 == 1 {
@@ -133,30 +126,127 @@ func backdropChar(kind BackdropKind, x, y, w, h int) rune {
 			return '─'
 		}
 		return ' '
-	default: // BackdropGrain
-		if (x*7+y*13)%11 == 0 {
-			return '·'
+	default: // BackdropDigits (Kyoto dusk)
+		if x%2 == 1 {
+			return ' '
 		}
-		if (x*5+y*17)%19 == 0 {
-			return '.'
-		}
-		return ' '
+		return digitGlyphs[(x*7+y*13+x*y)%len(digitGlyphs)]
 	}
 }
 
-// CompositeCenter places foreground centered over a plain-canvas backdrop of size width x height.
-// To keep ANSI escape sequences clean, rows containing the foreground replace only the centered band
-// with plain background padding on the left and right of the foreground block.
-func CompositeCenter(backdrop, foreground string, width, height int) string {
+func fgForBg(bg RGB, kind BackdropKind) RGB {
+	lum := 0.299*float64(bg.R) + 0.587*float64(bg.G) + 0.114*float64(bg.B)
+	delta := 22.0
+	if kind == BackdropScanlines {
+		delta = -18.0
+	} else if lum > 145 {
+		delta = -24.0
+	}
+	return AdjustBrightness(bg, delta)
+}
+
+func writeCellANSI(b *strings.Builder, fg, bg RGB, ch rune) {
+	fmt.Fprintf(b, "\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm%c", fg.R, fg.G, fg.B, bg.R, bg.G, bg.B, ch)
+}
+
+// renderBackdropSpan renders columns [xStart, xEnd) of row y with true 5-stop RGB gradient,
+// mode texture, and optional 2-pulse + radial ripple wave.
+func renderBackdropSpan(theme Theme, ripple RippleState, y, xStart, xEnd, width, height int) string {
+	if xEnd <= xStart || width <= 0 || height <= 0 {
+		return ""
+	}
+	pos := 0.0
+	if height > 1 {
+		pos = float64(y) / float64(height-1)
+	}
+
+	var b strings.Builder
+	b.Grow((xEnd - xStart) * 32)
+
+	// Fast path when no ripple is active: one bg/fg ANSI pair per span!
+	if !ripple.Active {
+		bg := theme.GradientAt(pos)
+		fg := fgForBg(bg, theme.Backdrop)
+		fmt.Fprintf(&b, "\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm", fg.R, fg.G, fg.B, bg.R, bg.G, bg.B)
+		for x := xStart; x < xEnd; x++ {
+			b.WriteRune(backdropChar(theme.Backdrop, x, y, height))
+		}
+		b.WriteString("\x1b[0m")
+		return b.String()
+	}
+
+	// Pulse phase (before radial expansion): uniform 2-pulse brightness wave on fromTheme.
+	if ripple.RadiusNorm <= 0 {
+		bg := AdjustBrightness(ripple.FromTheme.GradientAt(pos), ripple.Pulse*28.0)
+		fg := fgForBg(bg, ripple.FromTheme.Backdrop)
+		fmt.Fprintf(&b, "\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm", fg.R, fg.G, fg.B, bg.R, bg.G, bg.B)
+		for x := xStart; x < xEnd; x++ {
+			b.WriteRune(backdropChar(ripple.FromTheme.Backdrop, x, y, height))
+		}
+		b.WriteString("\x1b[0m")
+		return b.String()
+	}
+
+	// Radial ripple expansion phase: circular wavefront sweeps from screen center outward.
+	cx := float64(width) * 0.5
+	cy := float64(height) * 0.5
+	maxR := math.Hypot(cx*0.5, cy)
+	radius := ripple.RadiusNorm * maxR
+	const band = 2.4
+
+	fromBG := ripple.FromTheme.GradientAt(pos)
+	fromFG := fgForBg(fromBG, ripple.FromTheme.Backdrop)
+	toBG := ripple.ToTheme.GradientAt(pos)
+	toFG := fgForBg(toBG, ripple.ToTheme.Backdrop)
+
+	for x := xStart; x < xEnd; x++ {
+		dx := (float64(x) - cx) * 0.5
+		dy := float64(y) - cy
+		dist := math.Hypot(dx, dy)
+		diff := dist - radius
+
+		switch {
+		case diff < -band:
+			writeCellANSI(&b, toFG, toBG, backdropChar(ripple.ToTheme.Backdrop, x, y, height))
+		case diff > band:
+			writeCellANSI(&b, fromFG, fromBG, backdropChar(ripple.FromTheme.Backdrop, x, y, height))
+		default:
+			// Wavefront shimmer ring
+			norm := (diff + band) / (2 * band) // [0, 1]
+			ringBG := LerpRGB(toBG, fromBG, norm)
+			ringBG = AdjustBrightness(ringBG, 32.0*(1.0-math.Abs(norm*2-1)))
+			ringFG := AdjustBrightness(ringBG, 65.0)
+			gi := int(norm * float64(len(waveGlyphs)-1))
+			if gi < 0 {
+				gi = 0
+			}
+			if gi >= len(waveGlyphs) {
+				gi = len(waveGlyphs) - 1
+			}
+			writeCellANSI(&b, ringFG, ringBG, waveGlyphs[gi])
+		}
+	}
+	b.WriteString("\x1b[0m")
+	return b.String()
+}
+
+// RenderBackdrop generates the full-viewport 5-stop vertical gradient with ASCII texture.
+func RenderBackdrop(theme Theme, width, height int) string {
+	if width <= 0 || height <= 0 {
+		return ""
+	}
+	lines := make([]string, height)
+	for y := 0; y < height; y++ {
+		lines[y] = renderBackdropSpan(theme, RippleState{}, y, 0, width, width, height)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// RenderScene composites the centered foreground block AND an optional lower whisper footer
+// directly over the full-screen 5-stop gradient backdrop with zero blank horizontal strips.
+func RenderScene(theme Theme, ripple RippleState, foreground string, footer string, width, height int) string {
 	if width <= 0 || height <= 0 {
 		return foreground
-	}
-	bgLines := strings.Split(backdrop, "\n")
-	for len(bgLines) < height {
-		bgLines = append(bgLines, strings.Repeat(" ", width))
-	}
-	if len(bgLines) > height {
-		bgLines = bgLines[:height]
 	}
 
 	fgLines := strings.Split(foreground, "\n")
@@ -168,7 +258,11 @@ func CompositeCenter(backdrop, foreground string, width, height int) string {
 		}
 	}
 
+	// Shift card slightly above vertical center when footer is present so footer sits lower cleanly.
 	startY := (height - fgH) / 2
+	if footer != "" && height > fgH+6 {
+		startY = (height-fgH)/2 - 1
+	}
 	if startY < 0 {
 		startY = 0
 	}
@@ -177,19 +271,74 @@ func CompositeCenter(backdrop, foreground string, width, height int) string {
 		startX = 0
 	}
 
+	footerRow := startY + fgH + 2
+	if footerRow >= height-1 {
+		footerRow = height - 1
+	}
+
 	out := make([]string, height)
-	copy(out, bgLines)
-	leftPad := strings.Repeat(" ", startX)
-	for i, fl := range fgLines {
-		row := startY + i
-		if row < 0 || row >= height {
+	for y := 0; y < height; y++ {
+		if y >= startY && y < startY+fgH {
+			fl := fgLines[y-startY]
+			lineW := lipgloss.Width(fl)
+			// Center narrower lines within fgW while keeping gradient on both outer sides.
+			lineStart := startX + (fgW-lineW)/2
+			if lineStart < 0 {
+				lineStart = 0
+			}
+			lineEnd := lineStart + lineW
+			if lineEnd > width {
+				lineEnd = width
+			}
+			left := renderBackdropSpan(theme, ripple, y, 0, lineStart, width, height)
+			right := renderBackdropSpan(theme, ripple, y, lineEnd, width, width, height)
+			out[y] = left + fl + "\x1b[0m" + right
 			continue
 		}
-		rightPadW := width - startX - lipgloss.Width(fl)
-		if rightPadW < 0 {
-			rightPadW = 0
+
+		if footer != "" && y == footerRow {
+			fw := lipgloss.Width(footer)
+			fStart := (width - fw) / 2
+			if fStart < 0 {
+				fStart = 0
+			}
+			fEnd := fStart + fw
+			if fEnd > width {
+				fEnd = width
+			}
+			// Render footer text with the row's exact gradient background so it floats seamlessly!
+			pos := 0.0
+			if height > 1 {
+				pos = float64(y) / float64(height-1)
+			}
+			bg := theme.GradientAt(pos)
+			if ripple.Active {
+				if ripple.RadiusNorm > 0.5 {
+					bg = ripple.ToTheme.GradientAt(pos)
+				} else {
+					bg = ripple.FromTheme.GradientAt(pos)
+				}
+			}
+			lum := 0.299*float64(bg.R) + 0.587*float64(bg.G) + 0.114*float64(bg.B)
+			fg := RGB{0xC8, 0xCE, 0xD8}
+			if lum > 155 {
+				fg = RGB{0x38, 0x3E, 0x48}
+			}
+			styledFooter := fmt.Sprintf("\x1b[2m\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm%s\x1b[0m",
+				fg.R, fg.G, fg.B, bg.R, bg.G, bg.B, footer)
+
+			left := renderBackdropSpan(theme, ripple, y, 0, fStart, width, height)
+			right := renderBackdropSpan(theme, ripple, y, fEnd, width, width, height)
+			out[y] = left + styledFooter + right
+			continue
 		}
-		out[row] = leftPad + fl + strings.Repeat(" ", rightPadW)
+
+		out[y] = renderBackdropSpan(theme, ripple, y, 0, width, width, height)
 	}
 	return strings.Join(out, "\n")
+}
+
+// CompositeCenter preserves backwards compatibility for tests by compositing foreground over the gradient.
+func CompositeCenter(backdrop, foreground string, width, height int) string {
+	return RenderScene(ThemeForMode("coma"), RippleState{}, foreground, "", width, height)
 }

@@ -76,6 +76,62 @@ func ScanVisible() ([]string, error) {
 	return ParseNetworks(string(out)), nil
 }
 
+// ParseProfiles extracts deduplicated saved Wi-Fi profile names from
+// `netsh wlan show profiles` output.
+func ParseProfiles(out string) []string {
+	var names []string
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(out, "\n") {
+		key, val, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		if !strings.Contains(strings.ToLower(key), "profile") {
+			continue
+		}
+		name := strings.TrimSpace(val)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		names = append(names, name)
+	}
+	return names
+}
+
+// ListAllWiFi merges the active SSID, all currently visible networks, and all saved
+// Windows Wi-Fi profiles into a single deduplicated list.
+func ListAllWiFi() []string {
+	var out []string
+	seen := make(map[string]bool)
+	add := func(name string) {
+		n := strings.TrimSpace(name)
+		if n == "" {
+			return
+		}
+		k := strings.ToLower(n)
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		out = append(out, n)
+	}
+	if ssid, _, err := SignalPct(); err == nil {
+		add(ssid)
+	}
+	if vis, err := ScanVisible(); err == nil {
+		for _, s := range vis {
+			add(s)
+		}
+	}
+	if b, err := exec.Command("netsh", "wlan", "show", "profiles").CombinedOutput(); err == nil || len(b) > 0 {
+		for _, p := range ParseProfiles(string(b)) {
+			add(p)
+		}
+	}
+	return out
+}
+
 // ContainsSSID reports whether target matches any SSID in ssids (case-insensitive, trimmed).
 func ContainsSSID(ssids []string, target string) bool {
 	t := strings.TrimSpace(target)

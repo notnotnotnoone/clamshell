@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
@@ -40,6 +39,7 @@ type Model struct {
 	drawer    DrawerModel
 	drawerAnm DrawerAnim
 	lidAnm    LidAnim
+	rippleAnm RippleAnim
 	breathAnm BreathAnim
 	animating bool
 	breathing bool
@@ -79,6 +79,18 @@ func (m Model) Init() tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
+func scheduleAnim() tea.Cmd {
+	return tea.Tick(animInterval, func(time.Time) tea.Msg { return animTickMsg{} })
+}
+
+func scheduleBreath() tea.Cmd {
+	return tea.Tick(breathInterval, func(time.Time) tea.Msg { return breathTickMsg{} })
+}
+
+func schedulePoll() tea.Cmd {
+	return tea.Tick(pollInterval, func(time.Time) tea.Msg { return pollTickMsg{} })
+}
+
 func (m *Model) startAnim() tea.Cmd {
 	if m.animating {
 		return nil
@@ -95,18 +107,6 @@ func (m *Model) startBreath() tea.Cmd {
 	return scheduleBreath()
 }
 
-func scheduleAnim() tea.Cmd {
-	return tea.Tick(animInterval, func(time.Time) tea.Msg { return animTickMsg{} })
-}
-
-func scheduleBreath() tea.Cmd {
-	return tea.Tick(breathInterval, func(time.Time) tea.Msg { return breathTickMsg{} })
-}
-
-func schedulePoll() tea.Cmd {
-	return tea.Tick(pollInterval, func(time.Time) tea.Msg { return pollTickMsg{} })
-}
-
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -118,7 +118,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case animTickMsg:
 		dActive := m.drawerAnm.Step(animInterval)
 		lActive := m.lidAnm.Step(animInterval)
-		if dActive || lActive {
+		rActive := m.rippleAnm.Step(animInterval)
+		if dActive || lActive || rActive {
 			return m, scheduleAnim()
 		}
 		m.animating = false
@@ -142,10 +143,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds := []tea.Cmd{schedulePoll()}
 		if prevMode == "normal" && m.status.Mode != "normal" {
 			m.lidAnm.Close()
-			cmds = append(cmds, m.startAnim(), m.startBreath())
+			m.rippleAnm.Trigger(ThemeForMode(prevMode), ThemeForMode(m.status.Mode))
+			if cmd := m.startAnim(); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			if cmd := m.startBreath(); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
 		} else if prevMode != "normal" && m.status.Mode == "normal" {
 			m.lidAnm.Open()
-			cmds = append(cmds, m.startAnim())
+			m.rippleAnm.Trigger(ThemeForMode(prevMode), ThemeForMode("normal"))
+			if cmd := m.startAnim(); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
 		}
 		return m, tea.Batch(cmds...)
 	}
@@ -175,12 +185,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 
-	// Main screen key handling.
 	if k, ok := msg.(tea.KeyMsg); ok {
 		switch k.String() {
 		case "q":
 			return m, tea.Quit
 		case "v":
+			m.errMsg = ""
 			m.dryRun = false
 			nextOpen := !m.drawerAnm.Open()
 			m.drawerAnm.SetOpen(nextOpen)
@@ -188,55 +198,59 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.vitals = m.backend.InspectVitals(false)
 				m.drawer.SetVitals(m.vitals, false)
 			}
-			return m, m.startAnim()
+			cmd := m.startAnim()
+			return m, cmd
 		case "d":
 			if m.status.Mode == "normal" {
+				m.errMsg = ""
 				m.dryRun = true
 				m.vitals = m.backend.InspectVitals(true)
 				m.drawer.SetVitals(m.vitals, true)
 				m.drawerAnm.SetOpen(true)
-				return m, m.startAnim()
+				cmd := m.startAnim()
+				return m, cmd
 			}
-		case "e":
+		case "e", "o":
 			if m.status.Mode == "normal" {
+				offline := k.String() == "o"
 				m.errMsg = ""
-				if err := m.backend.Enter(false); err != nil {
+				prevTheme := ThemeForMode(m.status.Mode)
+				if err := m.backend.Enter(offline); err != nil {
 					m.errMsg = err.Error()
 					return m, nil
 				}
 				m.dryRun = false
 				m.status = m.backend.Status()
-				m.lidAnm.Close()
-				return m, tea.Batch(m.startAnim(), m.startBreath())
-			}
-		case "o":
-			if m.status.Mode == "normal" {
-				m.errMsg = ""
-				if err := m.backend.Enter(true); err != nil {
-					m.errMsg = err.Error()
-					return m, nil
+				if m.status.Mode == "normal" {
+					m.status.Mode = "coma"
 				}
-				m.dryRun = false
-				m.status = m.backend.Status()
 				m.lidAnm.Close()
-				return m, tea.Batch(m.startAnim(), m.startBreath())
+				m.rippleAnm.Trigger(prevTheme, ThemeForMode(m.status.Mode))
+				cmdA := m.startAnim()
+				cmdB := m.startBreath()
+				return m, tea.Batch(cmdA, cmdB)
 			}
 		case "t":
 			if m.status.Mode != "normal" {
 				m.errMsg = ""
+				prevTheme := ThemeForMode(m.status.Mode)
 				if err := m.backend.Thaw(); err != nil {
 					m.errMsg = err.Error()
 					return m, nil
 				}
 				m.status = m.backend.Status()
 				m.lidAnm.Open()
-				return m, m.startAnim()
+				m.rippleAnm.Trigger(prevTheme, ThemeForMode("normal"))
+				cmd := m.startAnim()
+				return m, cmd
 			}
 		case "p":
+			m.errMsg = ""
 			m.prompts = NewPromptsModel(m.backend)
 			m.screen = screenPrompts
 			return m, nil
 		case "s":
+			m.errMsg = ""
 			m.wizard = NewWizardModel(m.backend)
 			m.screen = screenWizard
 			return m, nil
@@ -253,9 +267,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *Model) resizeDrawer() {
 	if m.width >= SplitRevealMinWidth {
-		dw := 46
-		if m.width < 110 {
-			dw = 40
+		dw := 50
+		if m.width < 112 {
+			dw = 44
 		}
 		dh := m.height - 8
 		if dh > 22 {
@@ -274,33 +288,50 @@ func (m *Model) resizeDrawer() {
 func (m Model) View() string {
 	theme := ThemeForMode(m.status.Mode)
 	var content string
+	var footer string
 
 	switch m.screen {
 	case screenWizard:
-		content = m.wizard.View(theme)
+		content = m.wizard.ViewCard(theme)
+		footer = m.wizard.FooterText()
 	case screenPrompts:
-		content = m.prompts.View(theme, false)
+		content = m.prompts.ViewCard(theme, false)
+		footer = m.prompts.FooterText()
 	default:
-		hero := m.renderHero(theme)
+		hero := m.renderHeroCard(theme)
 		if m.drawerAnm.Progress() > 0.01 {
 			dr := m.drawer.View(theme)
 			content = ComposeHeroAndDrawer(hero, dr, m.drawerAnm.Progress(), m.width, m.height)
 		} else {
 			content = hero
 		}
+		footer = m.mainFooter()
 	}
 
 	if m.width < CompactMinWidth || m.height < 18 {
-		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, content)
+		block := content
+		if footer != "" {
+			block = lipgloss.JoinVertical(lipgloss.Center, content, "", theme.FooterStyle().Render(footer))
+		}
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, block)
 	}
-	bg := RenderBackdrop(theme, m.width, m.height)
-	return CompositeCenter(bg, content, m.width, m.height)
+	return RenderScene(theme, m.rippleAnm.State(), content, footer, m.width, m.height)
 }
 
-func (m Model) renderHero(theme Theme) string {
+func (m Model) mainFooter() string {
+	if m.drawerAnm.Open() {
+		return "v hide     ↑/↓ scroll     p prompts     s setup     q"
+	}
+	if m.status.Mode == "normal" {
+		return "v vitals     d dry-run     p prompts     s setup     q"
+	}
+	return "v vitals     p prompts     s setup     q"
+}
+
+func (m Model) renderHeroCard(theme Theme) string {
 	sleeping := m.status.Mode != "normal"
 	artStyle := lipgloss.NewStyle().Foreground(theme.Accent)
-	wordStyle := lipgloss.NewStyle().Foreground(theme.Bright).Bold(true)
+	wordStyle := lipgloss.NewStyle().Foreground(theme.Bright)
 	batStyle := lipgloss.NewStyle().Foreground(theme.Text)
 	errStyle := lipgloss.NewStyle().Foreground(theme.Danger)
 
@@ -324,24 +355,11 @@ func (m Model) renderHero(theme Theme) string {
 		b.WriteString("\n\n" + errStyle.Render(m.errMsg))
 	}
 
-	cardW := 34
+	cardW := 36
 	if m.status.Mode == "normal" || m.status.Mode == "deep-coma" {
-		cardW = 42
+		cardW = 44
 	}
-	card := theme.CardStyle(cardW).Render(b.String())
-
-	footerText := "v vitals · p prompts · s setup · q"
-	if m.status.Mode == "normal" {
-		footerText = "v vitals · d dry-run · o offline · p prompts · s setup · q"
-	} else if m.drawerAnm.Open() {
-		footerText = "v hide · ↑/↓ scroll · p prompts · s setup · q"
-	}
-	if m.opts.DemoMode != "" {
-		footerText = fmt.Sprintf("demo:%s · %s", m.opts.DemoMode, footerText)
-	}
-	footer := theme.FooterStyle().Render(footerText)
-
-	return lipgloss.JoinVertical(lipgloss.Center, card, "", footer)
+	return theme.CardStyle(cardW).Render(b.String())
 }
 
 func Run(b Backend, opts Options) error {

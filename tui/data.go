@@ -208,7 +208,16 @@ func (d *DemoBackend) SaveSetupConfig(cfg SetupConfig) error {
 }
 
 func (d *DemoBackend) ListWifiProfiles() []string {
-	return []string{"Pixel_HS", "Campus-WiFi", "Home-5G"}
+	return []string{
+		"Pixel_HS",
+		"Campus-WiFi",
+		"Home-5G",
+		"eduroam",
+		"Library-Guest",
+		"CoffeeShop_5G",
+		"iPhone_Hotspot",
+		"Studio-Mesh",
+	}
 }
 
 func (d *DemoBackend) TestDiscordBuzz(webhook string) error {
