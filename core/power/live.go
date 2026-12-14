@@ -11,7 +11,7 @@ const (
 	procThrottleMaxGUID = "bc5038f7-23e0-4960-96da-33abaf5935ec" // PROCTHROTTLEMAX
 	perfBoostModeGUID   = "be337238-0d82-4146-a960-4f3749d470c7" // PERFBOOSTMODE
 	subButtonsGUID      = "4f971e89-eebd-4455-a8de-9e59040e7347" // SUB_BUTTONS
-	lidActionGUID       = "5ca83367-6e45-459f-a27b-476b1d01a351" // LIDACTION
+	lidActionGUID       = "5ca83367-6e45-459f-a27b-476b1d01c936" // LIDACTION
 )
 
 func run(args ...string) (string, error) {

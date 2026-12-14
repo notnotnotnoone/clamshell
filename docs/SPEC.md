@@ -69,7 +69,7 @@ Zombie reaper goroutine: every 30s, if `chrome/chromium/msedge --headless` or `n
 ## 5. Lid + battery watchers
 
 - Lid: `RegisterPowerSettingNotification(GUID_LIDSWITCH_STATE_CHANGE)`. Close → `enter` (if not already). Open → `thaw` + show TUI hint. Poll fallback every 10s via WMI if event misses.
-- Battery: `GetSystemPowerStatus` every 60s. `<=batteryDeep` → set mode deep, `coma status` flips, warn agent log. `<=batteryCritical` → thaw + `shutdown /h` (hibernate). Lid-open anytime → thaw immediately.
+- Battery: `GetSystemPowerStatus` every 60s. `<=batteryDeep` → set mode deep, `coma status` flips, warn agent log. `<=batteryCritical` → thaw + `shutdown /h` (hibernate); on failure, report it and try sleep, then display off. Lid-open anytime → thaw immediately.
 
 Modes: `normal | coma | deep-coma | critical`. `coma check` alias to `coma status --json`.
 
