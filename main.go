@@ -419,7 +419,9 @@ func runDaemon(c Config, offline, simulateLidOpen bool, shadow *freeze.ShadowRea
 			if pct >= 0 && pct <= c.BatteryCritical {
 				fmt.Printf("critical %d%%: thaw+hibernate\n", pct)
 				doThaw()
-				_ = hibernate()
+				if err := powerDown(criticalSteps(), criticalReporter(c.DiscordWebhook)); err != nil {
+					fmt.Fprintln(os.Stderr, "could not power down, battery is draining:", err)
+				}
 				return
 			}
 			if pct >= 0 && pct <= c.BatteryDeep && mode != "deep-coma" {
@@ -527,8 +529,18 @@ func runDaemon(c Config, offline, simulateLidOpen bool, shadow *freeze.ShadowRea
 	}
 }
 
-func hibernate() error {
-	return runShut()
+// criticalReporter logs to stderr and, since the lid is likely shut, to Discord.
+func criticalReporter(webhook string) func(string) {
+	return func(msg string) {
+		fmt.Fprintln(os.Stderr, msg)
+		if webhook == "" {
+			return
+		}
+		// No cooldown: an earlier hotspot notice must not swallow this one.
+		if err := notify.New(0).Send(webhook, msg); err != nil {
+			fmt.Fprintln(os.Stderr, "discord notify failed:", scrubWebhookErr(err, webhook))
+		}
+	}
 }
 
 func agentPaths(home, repo string) map[string]string {

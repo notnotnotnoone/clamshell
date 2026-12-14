@@ -32,7 +32,7 @@ Windows' built-in *"When I close the lid: Do nothing"* leaves your laptop runnin
 | **Normal** | Lid open | 100% | Full speed, normal Windows power plan |
 | **Coma** | Lid shut, battery `> 20%` | 25% | Turbo off, freeze **Bloat**, hold hotspot, reap **Zombies** after `3m` |
 | **Deep Coma** | Battery `20% → 10%` | 15% | Text-only guidance for agents, strict `60s` Zombie reaper |
-| **Critical** | Battery `≤ 10%` | — | Thaw all processes, restore original power plan, hibernate cleanly |
+| **Critical** | Battery `≤ 10%` | — | Thaw all processes, restore original power plan, hibernate (falls back to sleep if hibernation is off) |
 
 ---
 
