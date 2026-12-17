@@ -30,9 +30,21 @@ import (
 const (
 	esContinuous     uint32 = 0x80000000
 	esSystemRequired uint32 = 0x00000001
-	statePath               = ".coma-state.json"
-	configPath              = "config.json"
 )
+
+// Anchored to the executable so `coma thaw` works from any folder.
+var (
+	statePath  = besideExe(".coma-state.json")
+	configPath = besideExe("config.json")
+)
+
+func besideExe(name string) string {
+	exe, err := os.Executable()
+	if err != nil {
+		return name
+	}
+	return filepath.Join(filepath.Dir(exe), name)
+}
 
 func setExecState(flags uint32) {
 	dll := windows.NewLazySystemDLL("kernel32.dll")

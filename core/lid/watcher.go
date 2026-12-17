@@ -30,6 +30,20 @@ var guidLidswitchStateChange = windows.GUID{
 	Data4: [8]byte{0xA2, 0xD1, 0xD5, 0x63, 0x79, 0xE6, 0xA0, 0xF3},
 }
 
+// GUID_CONSOLE_DISPLAY_STATE: {6FE69556-704A-47A0-8F24-C28D936FDA47}
+var guidConsoleDisplayState = windows.GUID{
+	Data1: 0x6FE69556,
+	Data2: 0x704A,
+	Data3: 0x47A0,
+	Data4: [8]byte{0x8F, 0x24, 0xC2, 0x8D, 0x93, 0x6F, 0xDA, 0x47},
+}
+
+// GUID_CONSOLE_DISPLAY_STATE values (2 = dimmed).
+const (
+	displayOff uint32 = 0
+	displayOn  uint32 = 1
+)
+
 var (
 	user32   = windows.NewLazySystemDLL("user32.dll")
 	kernel32 = windows.NewLazySystemDLL("kernel32.dll")
@@ -93,6 +107,10 @@ type Watcher struct {
 	sim        bool
 	hasInitial bool
 	lastOpen   bool
+
+	displayNotify uintptr
+	lidWasClosed  bool
+	displayWasOff bool
 }
 
 var (
@@ -133,6 +151,9 @@ func getWndProc() uintptr {
 // upon RegisterPowerSettingNotification as well as duplicate state broadcasts,
 // returning true only on an actual lid state transition.
 func (w *Watcher) handleState(open bool) bool {
+	if !open {
+		w.lidWasClosed = true
+	}
 	if !w.hasInitial {
 		w.hasInitial = true
 		w.lastOpen = open
@@ -145,6 +166,21 @@ func (w *Watcher) handleState(open bool) bool {
 	return true
 }
 
+// handleDisplay reports true when the screen wakes from off on a lid that has
+// been open the whole time. A screen timeout causes no lid transition, so this
+// is the only sign that the user is back.
+func (w *Watcher) handleDisplay(state uint32) bool {
+	switch state {
+	case displayOff:
+		w.displayWasOff = true
+	case displayOn:
+		woke := w.displayWasOff
+		w.displayWasOff = false
+		return woke && w.hasInitial && w.lastOpen && !w.lidWasClosed
+	}
+	return false
+}
+
 func wndProc(hwnd uintptr, uMsg uint32, wParam uintptr, lParam uintptr) uintptr {
 	switch uMsg {
 	case wmPowerBroadcast:
@@ -154,11 +190,14 @@ func wndProc(hwnd uintptr, uMsg uint32, wParam uintptr, lParam uintptr) uintptr 
 			dataLen := binary.LittleEndian.Uint32(hdr[16:20])
 			if dataLen <= 4096 {
 				buf := unsafe.Slice((*byte)(ptr), 20+int(dataLen))
-				if open, ok := ParsePowerSetting(buf); ok {
-					if w := lookupWatcher(hwnd); w != nil && w.handleState(open) {
-						select {
-						case w.events <- Event{Open: open}:
-						default:
+				if w := lookupWatcher(hwnd); w != nil {
+					if open, ok := ParsePowerSetting(buf); ok {
+						if w.handleState(open) {
+							w.emit(Event{Open: open})
+						}
+					} else if state, ok := parseSettingValue(buf, guidConsoleDisplayState); ok {
+						if w.handleDisplay(state) {
+							w.emit(Event{Open: true})
 						}
 					}
 				}
@@ -176,8 +215,21 @@ func wndProc(hwnd uintptr, uMsg uint32, wParam uintptr, lParam uintptr) uintptr 
 // ParsePowerSetting parses a raw POWERBROADCAST_SETTING struct buffer for
 // GUID_LIDSWITCH_STATE_CHANGE (DWORD 0 = closed, non-zero = open).
 func ParsePowerSetting(data []byte) (open bool, ok bool) {
+	val, ok := parseSettingValue(data, guidLidswitchStateChange)
+	return ok && val != 0, ok
+}
+
+func (w *Watcher) emit(ev Event) {
+	select {
+	case w.events <- ev:
+	default:
+	}
+}
+
+// parseSettingValue returns the DWORD payload if data is a setting for want.
+func parseSettingValue(data []byte, want windows.GUID) (uint32, bool) {
 	if len(data) < 24 {
-		return false, false
+		return 0, false
 	}
 	g := windows.GUID{
 		Data1: binary.LittleEndian.Uint32(data[0:4]),
@@ -185,15 +237,14 @@ func ParsePowerSetting(data []byte) (open bool, ok bool) {
 		Data3: binary.LittleEndian.Uint16(data[6:8]),
 	}
 	copy(g.Data4[:], data[8:16])
-	if g != guidLidswitchStateChange {
-		return false, false
+	if g != want {
+		return 0, false
 	}
 	dataLen := binary.LittleEndian.Uint32(data[16:20])
 	if dataLen < 4 || uint64(len(data)) < 20+uint64(dataLen) {
-		return false, false
+		return 0, false
 	}
-	val := binary.LittleEndian.Uint32(data[20:24])
-	return val != 0, true
+	return binary.LittleEndian.Uint32(data[20:24]), true
 }
 
 // Start creates a message-only window on an OS-locked thread, registers for
@@ -272,6 +323,13 @@ func Start() (*Watcher, error) {
 		}
 		w.notify = notify
 
+		// Best effort: without it the lid transition still thaws.
+		w.displayNotify, _, _ = procRegisterPowerSettingNotification.Call(
+			hwnd,
+			uintptr(unsafe.Pointer(&guidConsoleDisplayState)),
+			deviceNotifyWindowHandle,
+		)
+
 		ready <- nil
 
 		var m msg
@@ -286,6 +344,9 @@ func Start() (*Watcher, error) {
 
 		if w.notify != 0 {
 			procUnregisterPowerSettingNotification.Call(w.notify)
+		}
+		if w.displayNotify != 0 {
+			procUnregisterPowerSettingNotification.Call(w.displayNotify)
 		}
 		if w.hwnd != 0 {
 			unregisterWatcher(w.hwnd)

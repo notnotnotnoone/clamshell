@@ -422,7 +422,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	if k, ok := msg.(tea.KeyMsg); ok {
-		switch k.String() {
+		// Lowercased so Shift or Caps Lock cannot disable a key, thaw above all.
+		switch strings.ToLower(k.String()) {
 		case "q":
 			m.syncFullscreen(false)
 			return m, tea.Quit

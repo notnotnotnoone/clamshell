@@ -130,3 +130,37 @@ func TestStartStopLifecycle(t *testing.T) {
 		t.Fatal("Watcher.Stop() timed out")
 	}
 }
+
+// The screen can time out and Modern Standby can start with the lid still open.
+// No lid transition happens then, so waking the screen has to count as "open".
+func TestDisplayWakeWithLidNeverClosed(t *testing.T) {
+	w := &Watcher{}
+	w.handleState(true)
+	if w.handleDisplay(displayOn) {
+		t.Fatal("initial display-on broadcast must not emit")
+	}
+	if w.handleDisplay(displayOff) {
+		t.Fatal("display off must not emit")
+	}
+	if !w.handleDisplay(displayOn) {
+		t.Fatal("display off -> on with lid never closed should emit")
+	}
+}
+
+func TestDisplayWakeIgnoredOnceLidWasClosed(t *testing.T) {
+	// Lid-shut session: the screen may blink on, but only the lid thaws.
+	w := &Watcher{}
+	w.handleState(true)
+	w.handleState(false)
+	w.handleDisplay(displayOff)
+	if w.handleDisplay(displayOn) {
+		t.Fatal("display wake with lid closed must not emit")
+	}
+
+	// Unknown lid state: stay frozen.
+	w2 := &Watcher{}
+	w2.handleDisplay(displayOff)
+	if w2.handleDisplay(displayOn) {
+		t.Fatal("display wake with unknown lid state must not emit")
+	}
+}

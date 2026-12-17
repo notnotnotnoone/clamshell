@@ -28,6 +28,7 @@ var neverFreezeNames = map[string]bool{
 	"winlogon": true, "fontdrvhost": true, "system": true,
 	"secure system": true, "registry": true, "memory compression": true,
 	"lsaiso": true, "ngciso": true, "audiodg": true,
+	"openconsole": true, "windowsterminal": true,
 	"conhost": true, "cmd": true, "powershell": true, "pwsh": true,
 	"wmiprvse": true, "dllhost": true, "taskhostw": true,
 	"ctfmon": true, "spoolsv": true,
