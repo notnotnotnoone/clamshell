@@ -8,7 +8,7 @@
 [![Built with Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go&logoColor=white)](#quick-start)
 [![Single Binary](https://img.shields.io/badge/Single%20Binary-coma.exe-111827?style=flat-square)](#commands)
 
-[How It Works](#how-coma-mode-works) · [The TUI](#the-tui) · [Quick Start](#quick-start) · [Agent Hook](#agent-integration-coma-check) · [Commands](#commands) · [Safety](#safety)
+[How It Works](#how-coma-mode-works) · [Benchmarks](#benchmarks) · [The TUI](#the-tui) · [Quick Start](#quick-start) · [Agent Hook](#agent-integration-coma-check) · [Commands](#commands) · [Safety](#safety)
 
 <br />
 
@@ -33,6 +33,16 @@ Windows' built-in *"When I close the lid: Do nothing"* leaves your laptop runnin
 | **Coma** | Lid shut, battery `> 20%` | 25% | Turbo off, freeze **Bloat**, hold hotspot, reap **Zombies** after `3m` |
 | **Deep Coma** | Battery `20% → 10%` | 15% | Text-only guidance for agents, strict `60s` Zombie reaper |
 | **Critical** | Battery `≤ 10%` | — | Thaw all processes, restore original power plan, hibernate (falls back to sleep if hibernation is off) |
+
+---
+
+## Benchmarks
+
+<div align="center">
+<img src="docs/assets/bench-card.png" alt="Coma Mode cut average battery draw from 6.99 W to 4.04 W (42% less) across 3 paired 5-minute runs; projected time left rose from 2.3 h to 4.1 h" width="880" />
+</div>
+
+Early numbers from one laptop. Reproduce them with `bench\run-sessions.ps1`, then redraw the card with `python bench\card.py`.
 
 ---
 
