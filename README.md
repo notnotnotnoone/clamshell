@@ -8,7 +8,7 @@
 [![Built with Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go&logoColor=white)](#quick-start)
 [![Single Binary](https://img.shields.io/badge/Single%20Binary-coma.exe-111827?style=flat-square)](#commands)
 
-[How It Works](#how-coma-mode-works) · [The TUI](#the-tui) · [Quick Start](#quick-start) · [Agent Hook](#agent-integration-coma-check) · [Commands](#commands) · [Safety](#safety)
+[How It Works](#how-coma-mode-works) · [Benchmarks](#benchmarks) · [The TUI](#the-tui) · [Quick Start](#quick-start) · [Agent Hook](#agent-integration-coma-check) · [Commands](#commands) · [Safety](#safety)
 
 <br />
 
@@ -17,7 +17,7 @@
 </div>
 
 > [!NOTE]
-> **Windows-only, single Go binary (`coma.exe`).** Clamshell is in early development — prebuilt `.exe` binaries will be published on GitHub Releases starting with `v0.1`, or you can build from source in seconds with Go.
+> **Windows-only, single Go binary (`coma.exe`).** Early release: it suspends apps and changes power settings, so run `coma dry-run` first to see what it would touch. If anything looks stuck, `coma thaw` undoes it.
 
 ---
 
@@ -25,20 +25,40 @@
 
 Windows' built-in *"When I close the lid: Do nothing"* leaves your laptop running at full tilt in a closed backpack: CPU boosts, Discord and browser tabs keep firing timers, orphaned Playwright browsers idle, and phone hotspots drop after 90 seconds. Result: a hot bag and a dead battery by lunch.
 
-**Clamshell** puts your laptop into **Coma Mode** when you close the lid. It caps CPU power, freezes **Bloat** (user-space desktop apps), holds your phone hotspot alive with an 80-second keep-alive ping, reaps idle **Zombies** (orphaned headless browsers/dev servers), and keeps only your **Protected Workload** — your terminal, coding agent, and anything they spawn — running cool on battery.
+**Clamshell** puts your laptop into **Coma Mode** when you close the lid. It caps CPU power, freezes **Bloat** (user-space desktop apps), slows browsers and chat apps down, holds your phone hotspot alive with an 80-second keep-alive ping, reaps **Zombies** (orphaned headless browsers), and keeps only your **Protected Workload** — your terminal, coding agent, and anything they spawn — running cool on battery.
+
+Run `coma on` once. From then on, closing the lid does the right thing:
+
+| When you close the lid | What happens |
+| :--- | :--- |
+| On battery, a coding agent is running | Coma. Opening the lid wakes everything. |
+| On battery, no agent is running | The laptop sleeps as usual. |
+| Plugged in, or an external display is connected | Whatever Windows is set to do. |
+
+If the last agent quits while the lid is shut, Coma ends after 5 minutes and the laptop may sleep. An agent that is open but only waiting for you still counts as running, because it cannot be told apart from one that is thinking. The exception is Antigravity, which counts for 30 minutes after its last conversation activity.
 
 | Stage | Trigger | CPU Cap | What Happens |
 | :--- | :--- | :---: | :--- |
-| **Normal** | Lid open | 100% | Full speed, normal Windows power plan |
+| **Normal** | Lid open, or `coma thaw` | 100% | Full speed, normal Windows power plan |
 | **Coma** | Lid shut, battery `> 20%` | 25% | Turbo off, freeze **Bloat**, hold hotspot, reap **Zombies** after `3m` |
 | **Deep Coma** | Battery `20% → 10%` | 15% | Text-only guidance for agents, strict `60s` Zombie reaper |
-| **Critical** | Battery `≤ 10%` | — | Thaw all processes, restore original power plan, hibernate (falls back to sleep if hibernation is off) |
+| **Critical** | Battery `≤ 10%` | — | Thaw all processes, restore original power plan, then hibernate or sleep. Modern Standby laptops without hibernation only get the screen turned off, and sleep on their own Windows timer |
+
+---
+
+## Benchmarks
+
+<div align="center">
+<img src="docs/assets/bench-card.png" alt="Coma Mode cut average battery draw from 6.99 W to 4.04 W (42% less) across 3 paired 5-minute runs; projected time left rose from 2.3 h to 4.1 h" width="880" />
+</div>
+
+Early numbers from one laptop, measured with an earlier version that also froze browsers. Reproduce them with `bench\run-sessions.ps1`, then redraw the card with `python bench\card.py`.
 
 ---
 
 ## The TUI
 
-`coma tui` is both your activator and wake-up dashboard — press **`v`** for live Vitals (Protected Workload, Frozen Bloat, Wi-Fi/hotspot signal, and wattage), **`p`** to manage agent prompts, **`s`** for setup, or **`t`** to thaw in under a second.
+`coma` opens the app. Press **`a`** to turn on Auto, **`e`** to enter Coma now, **`t`** to thaw, **`v`** for live Vitals (Protected Workload, Frozen Bloat, Wi-Fi/hotspot signal, and wattage), **`p`** to manage agent prompts, or **`s`** for the optional setup.
 
 <table>
   <tr>
@@ -59,9 +79,15 @@ Windows' built-in *"When I close the lid: Do nothing"* leaves your laptop runnin
 
 ## Quick Start
 
-### Option 1: Download a release (recommended once published)
+### Option 1: Download
 
-Grab `coma.exe` from the [GitHub Releases](https://github.com/notnotnotnoone/clamshell/releases) page and place it anywhere on your `PATH`.
+Get [**coma.exe**](https://github.com/notnotnotnoone/clamshell/releases/latest/download/coma.exe) (64-bit Intel/AMD), or in PowerShell:
+
+```powershell
+curl.exe -LO https://github.com/notnotnotnoone/clamshell/releases/latest/download/coma.exe
+```
+
+The file is not code-signed, so Windows SmartScreen may warn about it. Checksums are on the [release page](https://github.com/notnotnotnoone/clamshell/releases/latest), or build it yourself below.
 
 ### Option 2: Build from source
 
@@ -75,14 +101,23 @@ go build -o coma.exe .
 
 ### First run
 
+Double-click `coma.exe` and press **`a`**, or:
+
 ```powershell
-coma tui                                  # interactive setup (hotspot, Discord webhook, agent prompts)
-coma dry-run                              # preview which Bloat PIDs would be frozen — touches nothing
-coma install-prompt --agent all-file-based # wire Coma Check into your coding agents
+.\coma.exe on
+```
+
+That is all. It copies itself to `%LOCALAPPDATA%\Programs\Clamshell`, adds that folder to your `PATH`, and starts a small hidden helper now and at every login. No admin rights are needed. `coma off` turns it off, `coma uninstall` removes it.
+
+Optional:
+
+```powershell
+coma dry-run                               # preview what would be frozen — touches nothing
+coma install-prompt --agent all-file-based # tell your coding agents about Coma
 ```
 
 > [!TIP]
-> Want to explore the TUI without touching power plans or processes? Run `coma tui --demo coma` and press **`g`** to cycle through `normal`, `coma`, and `deep-coma` modes, or **`v`** to open the Vitals drawer.
+> Want to explore the TUI without touching power plans or processes? Run `coma --demo coma` and press **`g`** to cycle through `normal`, `coma`, and `deep-coma` modes, or **`v`** to open the Vitals drawer.
 
 ---
 
@@ -92,7 +127,7 @@ Autonomous agents shouldn't stall waiting for a reply while your laptop is shut 
 
 ```markdown
 <!-- coma:start -->
-Running lid-shut in Coma. Check coma status at end of each task. If coma: keep working heads-down, save often, queue questions, close browsers right after use. If deep-coma: text-only, 1 quick snap max then close, no dev servers, queue everything. Never wait for user in coma.
+This laptop may be running lid-shut (Coma). At the end of each task run `coma check`. If mode is normal, or the command is missing, carry on as usual. If coma: keep working heads-down, save often, queue questions, close browsers right after use. If deep-coma: text-only, 1 quick snap max then close, no dev servers, queue everything. Never wait for the user in coma or deep-coma.
 <!-- coma:end -->
 ```
 
@@ -104,7 +139,7 @@ At the end of each task, the agent runs `coma status --json` (or `coma check`) a
   "battery": 78,
   "frozen": 14,
   "hotspot": "ok",
-  "why": "on saved hotspot"
+  "why": "in Coma since 14:05: 14 apps frozen, 9 slowed"
 }
 ```
 
@@ -138,20 +173,23 @@ Remove all managed blocks at any time with `coma install-prompt --uninstall`.
 
 | Command | Description |
 | :--- | :--- |
-| `coma tui [--demo <mode>]` | Launch the interactive TUI (`--demo normal\|coma\|deep-coma` for safe preview) |
-| `coma enter [--live] [--offline]` | Enter Coma Mode (`--live` applies real freeze/power changes; `--offline` skips hotspot checks) |
-| `coma exit` / `coma thaw` | Unfreeze all suspended processes and restore your original Windows power plan |
+| `coma [--demo <mode>]` | Open the app (`--demo normal\|auto\|coma\|deep-coma` for a safe preview) |
+| `coma on` / `coma off` | Auto: closing the lid on battery enters Coma while an agent runs |
+| `coma enter [--offline]` | Enter Coma now (`--offline` leaves Wi-Fi alone, `--dry-run` only previews) |
+| `coma thaw` | Leave Coma now. Also repairs anything left over, and is safe to run at any time |
 | `coma status [--json]` | Print current mode, battery %, frozen count, and hotspot health |
 | `coma check` | Shorthand for `coma status --json` (used by agents for Coma Check) |
 | `coma dry-run` | Print which Bloat processes would be frozen without touching anything |
 | `coma install-prompt` | `--list`, `--agent <name\|all-file-based>`, or `--uninstall` |
+| `coma uninstall` | Turn Auto off, thaw, and remove coma from this account |
+| `coma version` | Print the version |
 
 <details>
 <summary><b>Configuration (<code>config.json</code>)</b></summary>
 
 <br />
 
-Copy `config.example.json` to `config.json` (gitignored so your webhook secret never gets committed), or let the `coma tui` setup wizard create it for you:
+Optional. Settings live in `%LOCALAPPDATA%\Clamshell\config.json`. Press **`s`** in the app, or copy `config.example.json` there. A `config.json` next to an older `coma.exe` is copied over once. Changes apply without a restart.
 
 ```json
 {
@@ -165,12 +203,15 @@ Copy `config.example.json` to `config.json` (gitignored so your webhook secret n
   "batteryDeep": 20,
   "batteryCritical": 10,
   "cpuComa": 25,
-  "cpuDeep": 15
+  "cpuDeep": 15,
+  "neverFreeze": [],
+  "alwaysFreeze": []
 }
 ```
 
 - **`hotspotName`**: Saved Windows Wi-Fi profile to fail over to when Wi-Fi drops or falls below `weakDbm`.
 - **`discordWebhook`**: Optional private channel webhook for rate-limited hotspot/battery alerts (max 1 per 10 min).
+- **`neverFreeze`** / **`alwaysFreeze`**: Program names, such as `"obsidian.exe"`, that override the built-in rules.
 
 </details>
 
@@ -178,13 +219,14 @@ Copy `config.example.json` to `config.json` (gitignored so your webhook secret n
 
 ## Safety
 
-- **Hard-coded never-touch list**: `C:\Windows\*`, `SYSTEM`-owned processes, and your entire ancestor chain (terminal, shell, coding agent, and their children) are never frozen.
-- **State persisted first**: `.coma-state.json` records your original power plan and frozen PIDs *before* suspending a single process.
-- **Automatic recovery**: Opening the lid, pressing `Ctrl+C`, or an unexpected exit automatically thaws everything and restores your power plan.
-- **Dry-run preview**: `coma dry-run` lets you inspect eligibility before ever running `--live`.
+- **When unsure, leave it running**: Windows itself, services, terminals, coding agents and everything they start, VPNs, password managers, sync clients, and programs outside the usual install folders are never frozen. Browsers are slowed down, never frozen.
+- **Undo first**: every change is written to `%LOCALAPPDATA%\Clamshell\state.json` *before* it is made, so any later `coma` can undo it.
+- **Automatic recovery**: a second process watches the helper and cleans up if it crashes or is killed. After a power loss, everything is repaired at the next login.
+- **Your lid setting is only borrowed**: with Auto on and an agent running on battery, Windows is told to do nothing on lid close, so that Clamshell can act. The setting is given back as soon as that no longer applies.
+- **Dry-run preview**: `coma dry-run` shows what would be frozen, and why.
 
 > [!IMPORTANT]
 > Your terminal, shell, coding agent, and any child processes they spawn are treated as **Protected Workload** and stay alive throughout Coma Mode.
 
 > [!WARNING]
-> If anything ever gets stuck suspended after a hard power loss, run **`coma thaw`** from any terminal to immediately resume every PID recorded in `.coma-state.json` and restore your original power plan.
+> If anything ever looks stuck, run **`coma thaw`** from any terminal. It works even if the helper hangs or no record is left. `%LOCALAPPDATA%\Clamshell\host.log` says what happened.

@@ -1,122 +1,305 @@
 package freeze
 
 import (
-	"os/exec"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"testing"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-var procGetPriorityClass = kernel32.NewProc("GetPriorityClass")
-
 func TestPickEfficiencyCore(t *testing.T) {
-	// Hybrid CPU: P-cores (eff=1) at 0..7, E-cores (eff=0) at 8..15.
-	var hybrid []cpuSetEntry
-	for i := 0; i < 8; i++ {
-		hybrid = append(hybrid, cpuSetEntry{Group: 0, LogicalIndex: uint8(i), EfficiencyClass: 1})
-	}
-	for i := 8; i < 16; i++ {
-		hybrid = append(hybrid, cpuSetEntry{Group: 0, LogicalIndex: uint8(i), EfficiencyClass: 0})
-	}
-	if got := pickEfficiencyCore(hybrid, 16); got != 15 {
-		t.Fatalf("hybrid E-core: got %d, want 15", got)
-	}
-
-	// Homogeneous CPU: all eff=0 at 0..7 -> picks last core (7) to stay off Core 0.
-	var homo []cpuSetEntry
-	for i := 0; i < 8; i++ {
-		homo = append(homo, cpuSetEntry{Group: 0, LogicalIndex: uint8(i), EfficiencyClass: 0})
-	}
-	if got := pickEfficiencyCore(homo, 8); got != 7 {
-		t.Fatalf("homogeneous core: got %d, want 7", got)
-	}
-
-	// Empty entries fallback.
-	if got := pickEfficiencyCore(nil, 12); got != 11 {
-		t.Fatalf("fallback core: got %d, want 11", got)
-	}
-}
-
-func TestComputeSingleCoreCpuRate(t *testing.T) {
-	if got := computeSingleCoreCpuRate(20, 16); got != 125 {
-		t.Fatalf("20%% of 1/16 cores: got %d, want 125", got)
-	}
-	if got := computeSingleCoreCpuRate(20, 20); got != 100 {
-		t.Fatalf("20%% of 1/20 cores: got %d, want 100", got)
-	}
-	if got := computeSingleCoreCpuRate(20, 1); got != 2000 {
-		t.Fatalf("20%% of 1/1 core: got %d, want 2000", got)
-	}
-}
-
-func TestShadowRealmLabRat(t *testing.T) {
-	cmd := exec.Command("notepad.exe")
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start lab-rat notepad.exe: %v", err)
-	}
-	defer func() {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
+	var hybrid, homo []cpuSetEntry
+	for i := range 16 {
+		eff := uint8(1) // P-cores 0..7, E-cores 8..15
+		if i >= 8 {
+			eff = 0
 		}
-		_ = cmd.Wait()
-	}()
-
-	pid := cmd.Process.Pid
-
-	shadow, err := NewShadowRealm()
-	if err != nil {
-		t.Fatalf("NewShadowRealm: %v", err)
+		hybrid = append(hybrid, cpuSetEntry{LogicalIndex: uint8(i), EfficiencyClass: eff})
 	}
-	defer shadow.Release()
-
-	if err := shadow.Banish(pid); err != nil {
-		t.Fatalf("Banish(%d): %v", pid, err)
+	for i := range 8 {
+		homo = append(homo, cpuSetEntry{LogicalIndex: uint8(i)})
 	}
+	cases := []struct {
+		name    string
+		entries []cpuSetEntry
+		numCPU  int
+		want    int
+	}{
+		{"hybrid", hybrid, 16, 15},
+		{"homogeneous stays off core 0", homo, 8, 7},
+		{"other group ignored", []cpuSetEntry{{Group: 1, LogicalIndex: 9}, {LogicalIndex: 3, EfficiencyClass: 1}}, 16, 3},
+		{"no data", nil, 12, 11},
+		{"no data, many cores", nil, 128, 63},
+		{"no data, no count", nil, 0, 0},
+	}
+	for _, c := range cases {
+		if got := pickEfficiencyCore(c.entries, c.numCPU); got != c.want {
+			t.Errorf("%s: got %d want %d", c.name, got, c.want)
+		}
+	}
+}
 
-	h, err := windows.OpenProcess(processQueryLimitedInfo, false, uint32(pid))
+// needPin skips on machines where throttling deliberately does not pin.
+func needPin(t *testing.T, id ProcID) (sys uint64) {
+	t.Helper()
+	h, err := open(id, 0)
 	if err != nil {
-		t.Fatalf("OpenProcess(%d): %v", pid, err)
+		t.Fatal(err)
 	}
 	defer windows.CloseHandle(h)
+	_, sys, err = affinity(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if corePin() == 0 || sys == corePin() || sys&3 != 3 {
+		t.Skip("needs several cores in one processor group")
+	}
+	return sys
+}
 
-	var procMask, sysMask uintptr
-	if r, _, e := procGetProcessAffinityMask.Call(
-		uintptr(h),
-		uintptr(unsafe.Pointer(&procMask)),
-		uintptr(unsafe.Pointer(&sysMask)),
-	); r == 0 {
-		t.Fatalf("GetProcessAffinityMask: %v", e)
+func capture(t *testing.T, id ProcID) Throttled {
+	t.Helper()
+	th, err := Capture(id)
+	if err != nil {
+		t.Fatal(err)
 	}
-	wantMask := uintptr(1) << uint(shadow.CoreIndex())
-	if procMask != wantMask {
-		t.Fatalf("banished affinity mask = 0x%x, want 0x%x (E-core %d)", procMask, wantMask, shadow.CoreIndex())
+	return th
+}
+
+func throttle(t *testing.T, id ProcID) Throttled {
+	t.Helper()
+	th := capture(t, id)
+	if err := ApplyThrottle(th); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := read(t, id), (settings{windows.IDLE_PRIORITY_CLASS, corePin(), ecoOn}); got != want {
+		t.Fatalf("throttled: got %+v want %+v", got, want)
+	}
+	return th
+}
+
+func unthrottle(t *testing.T, th Throttled) {
+	t.Helper()
+	if err := Unthrottle(th); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func check(t *testing.T, what string, id ProcID, want settings) {
+	t.Helper()
+	if got := read(t, id); got != want {
+		t.Fatalf("%s: got %+v want %+v", what, got, want)
+	}
+}
+
+func TestThrottleRestoresExactOriginals(t *testing.T) {
+	r := startRat(t)
+	sys := needPin(t, r.id)
+	for _, orig := range []settings{
+		{windows.NORMAL_PRIORITY_CLASS, sys, ecoDefault},
+		{windows.BELOW_NORMAL_PRIORITY_CLASS, 0b11, ecoOff},
+		{windows.ABOVE_NORMAL_PRIORITY_CLASS, 0b10, ecoOn},
+	} {
+		write(t, r.id, orig)
+		check(t, "setup", r.id, orig)
+		capture(t, r.id)
+		check(t, "capture is read only", r.id, orig)
+		th := throttle(t, r.id)
+		unthrottle(t, th)
+		check(t, "restored", r.id, orig)
+		unthrottle(t, th)
+		check(t, "restored twice", r.id, orig)
+	}
+	r.mustRun("after throttling")
+}
+
+func TestThrottleByCrashedProcess(t *testing.T) {
+	r, crasher := startRat(t), startRat(t)
+	needPin(t, r.id)
+	before := read(t, r.id)
+	th := capture(t, r.id)
+	crasher.askJSON("throttle", th)
+	crasher.kill()
+	if got := read(t, r.id); got.affinity != corePin() || got.eco != ecoOn {
+		t.Fatalf("crasher did not throttle: %+v", got)
 	}
 
-	prio, _, _ := procGetPriorityClass.Call(uintptr(h))
-	if prio != idlePriorityClass {
-		t.Fatalf("banished priority class = 0x%x, want IDLE (0x%x)", prio, idlePriorityClass)
+	b, err := json.Marshal(th) // the record travels through the state file
+	if err != nil {
+		t.Fatal(err)
 	}
+	var loaded Throttled
+	if err := json.Unmarshal(b, &loaded); err != nil || loaded != th {
+		t.Fatalf("round trip: %+v %v", loaded, err)
+	}
+	unthrottle(t, loaded)
+	check(t, "restored", r.id, before)
+}
 
-	// Restore + release: process must survive and return to normal affinity & priority.
-	if err := RestoreThrottled(pid); err != nil {
-		t.Fatalf("RestoreThrottled(%d): %v", pid, err)
-	}
-	shadow.Release()
+func TestUnthrottleFreesInheritingDescendants(t *testing.T) {
+	r := startRat(t)
+	sys := needPin(t, r.id)
+	before := r.spawn("normal")
+	own := settings{windows.IDLE_PRIORITY_CLASS, 0b10, ecoDefault}
+	write(t, before, own)
 
-	if r, _, e := procGetProcessAffinityMask.Call(
-		uintptr(h),
-		uintptr(unsafe.Pointer(&procMask)),
-		uintptr(unsafe.Pointer(&sysMask)),
-	); r == 0 {
-		t.Fatalf("GetProcessAffinityMask after restore: %v", e)
+	th := throttle(t, r.id)
+	child := r.spawn("normal")
+	if got := read(t, child); got.priority != windows.IDLE_PRIORITY_CLASS || got.affinity != corePin() || got.eco != ecoDefault {
+		t.Fatalf("child inherited %+v", got)
 	}
-	if procMask != sysMask {
-		t.Fatalf("restored affinity mask = 0x%x, want system mask 0x%x", procMask, sysMask)
-	}
+	unthrottle(t, th)
+	check(t, "child", child, settings{windows.NORMAL_PRIORITY_CLASS, sys, ecoDefault})
+	check(t, "child without our pin", before, own)
+}
 
-	prio, _, _ = procGetPriorityClass.Call(uintptr(h))
-	if prio != normalPriorityClass {
-		t.Fatalf("restored priority class = 0x%x, want NORMAL (0x%x)", prio, normalPriorityClass)
+func TestUnthrottleFreesOrphans(t *testing.T) {
+	r := startRat(t)
+	sys := needPin(t, r.id)
+	child := r.spawn("orphan")
+	th := throttle(t, r.id)
+	write(t, child, settings{windows.IDLE_PRIORITY_CLASS, corePin(), ecoDefault}) // as if inherited
+	r.kill()
+	unthrottle(t, th)
+	check(t, "orphan", child, settings{windows.NORMAL_PRIORITY_CLASS, sys, ecoDefault})
+}
+
+func TestUnthrottleLegacyRecord(t *testing.T) {
+	r := startRat(t)
+	sys := needPin(t, r.id)
+	throttle(t, r.id)
+	unthrottle(t, Throttled{ProcID: ProcID{PID: r.id.PID}})
+	want := settings{windows.NORMAL_PRIORITY_CLASS, sys, ecoDefault}
+	check(t, "legacy", r.id, want)
+
+	// No recorded mask and no pin of ours: the mask belongs to someone else.
+	want.affinity = 0b10
+	write(t, r.id, want)
+	unthrottle(t, Throttled{ProcID: r.id})
+	check(t, "foreign mask", r.id, want)
+}
+
+func TestCaptureNeverRecordsOurOwnThrottle(t *testing.T) {
+	r := startRat(t)
+	sys := needPin(t, r.id)
+	throttle(t, r.id) // record lost
+	unthrottle(t, capture(t, r.id))
+	check(t, "healed", r.id, settings{windows.NORMAL_PRIORITY_CLASS, sys, ecoDefault})
+}
+
+func TestThrottleReusedOrDead(t *testing.T) {
+	r := startRat(t)
+	before := read(t, r.id)
+	reused := capture(t, r.id)
+	reused.Created++
+	reused.Priority = windows.HIGH_PRIORITY_CLASS
+	if err := ApplyThrottle(reused); !errors.Is(err, ErrGone) {
+		t.Fatalf("ApplyThrottle on a reused PID: %v", err)
 	}
+	unthrottle(t, reused)
+	check(t, "new owner of the PID", r.id, before)
+
+	th := capture(t, r.id)
+	r.kill()
+	if _, err := Capture(r.id); !errors.Is(err, ErrGone) {
+		t.Fatalf("Capture of a dead process: %v", err)
+	}
+	if err := ApplyThrottle(th); !errors.Is(err, ErrGone) {
+		t.Fatalf("ApplyThrottle on a dead process: %v", err)
+	}
+	unthrottle(t, th)
+}
+
+func TestInheritedPriority(t *testing.T) {
+	for parent, want := range map[uint32]uint32{
+		windows.IDLE_PRIORITY_CLASS:         windows.IDLE_PRIORITY_CLASS,
+		windows.BELOW_NORMAL_PRIORITY_CLASS: windows.BELOW_NORMAL_PRIORITY_CLASS,
+		windows.HIGH_PRIORITY_CLASS:         windows.NORMAL_PRIORITY_CLASS,
+		0:                                   windows.NORMAL_PRIORITY_CLASS,
+	} {
+		if got := inheritedPriority(parent); got != want {
+			t.Errorf("parent %#x: got %#x want %#x", parent, got, want)
+		}
+	}
+}
+
+func TestBrowserGetsOnlyEcoQoS(t *testing.T) {
+	r := startRat(t)
+	needPin(t, r.id)
+	browser := r.id
+	browser.Name = "chrome.exe"
+	for _, orig := range []settings{
+		{windows.NORMAL_PRIORITY_CLASS, 0b11, ecoDefault},
+		{windows.BELOW_NORMAL_PRIORITY_CLASS, 0b10, ecoOff},
+		{windows.IDLE_PRIORITY_CLASS, 0b11, ecoOn}, // a background tab
+	} {
+		write(t, r.id, orig)
+		th := capture(t, browser)
+		if err := ApplyThrottle(th); err != nil {
+			t.Fatal(err)
+		}
+		check(t, "slowed", r.id, settings{orig.priority, orig.affinity, ecoOn})
+
+		// The record travels through the state file.
+		b, err := json.Marshal(th)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var loaded Throttled
+		if err := json.Unmarshal(b, &loaded); err != nil || loaded != th {
+			t.Fatalf("round trip: %+v %v", loaded, err)
+		}
+		unthrottle(t, loaded)
+		check(t, "restored", r.id, orig)
+		unthrottle(t, loaded)
+		check(t, "restored twice", r.id, orig)
+	}
+}
+
+func TestBrowserKeepsWhatItChangedItself(t *testing.T) {
+	r := startRat(t)
+	sys := needPin(t, r.id)
+	browser := r.id
+	browser.Name = "chrome.exe"
+	write(t, r.id, settings{windows.IDLE_PRIORITY_CLASS, sys, ecoOn}) // a background tab
+	th := capture(t, browser)
+	if err := ApplyThrottle(th); err != nil {
+		t.Fatal(err)
+	}
+	foreground := settings{windows.NORMAL_PRIORITY_CLASS, sys, ecoOff}
+	write(t, r.id, foreground)
+	unthrottle(t, th)
+	check(t, "tab brought to the front meanwhile", r.id, foreground)
+}
+
+func TestBrowserLosesOldPin(t *testing.T) {
+	r := startRat(t)
+	sys := needPin(t, r.id)
+	throttle(t, r.id) // record lost
+	browser := r.id
+	browser.Name = "msedge.exe"
+	th := capture(t, browser)
+	if err := ApplyThrottle(th); err != nil {
+		t.Fatal(err)
+	}
+	check(t, "slowed", r.id, settings{windows.NORMAL_PRIORITY_CLASS, sys, ecoOn})
+	unthrottle(t, th)
+	check(t, "restored", r.id, settings{windows.NORMAL_PRIORITY_CLASS, sys, ecoDefault})
+}
+
+// Records written before EcoOnly existed pinned browsers too.
+func TestUnthrottleBrowserFromOldRecord(t *testing.T) {
+	r := startRat(t)
+	needPin(t, r.id)
+	before := read(t, r.id)
+	throttle(t, r.id)
+	var old Throttled
+	b := fmt.Sprintf(`{"pid":%d,"created":%d,"name":"chrome.exe","priority":%d,"affinity":%d}`, r.id.PID, r.id.Created, before.priority, before.affinity)
+	if err := json.Unmarshal([]byte(b), &old); err != nil {
+		t.Fatal(err)
+	}
+	unthrottle(t, old)
+	check(t, "restored", r.id, before)
 }

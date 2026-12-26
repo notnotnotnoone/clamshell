@@ -1,20 +1,21 @@
 package main
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 )
 
-// `coma thaw` must find the state file whatever folder it is run from.
-func TestStateAndConfigPathsSitBesideExe(t *testing.T) {
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range []string{statePath, configPath} {
-		if !filepath.IsAbs(p) || filepath.Dir(p) != filepath.Dir(exe) {
-			t.Fatalf("path %q is not beside the executable %q", p, exe)
+// `coma thaw` must find the session whatever folder and whichever copy of coma it runs from.
+func TestDataDirIsAbsolute(t *testing.T) {
+	t.Setenv("COMA_HOME", "")
+	for _, p := range []string{statePath(), configPath(), logPath(), legacyStatePath()} {
+		if !filepath.IsAbs(p) {
+			t.Errorf("%q depends on the current folder", p)
 		}
+	}
+	dir := t.TempDir()
+	t.Setenv("COMA_HOME", dir)
+	if filepath.Dir(statePath()) != dir {
+		t.Errorf("COMA_HOME is ignored: %q", statePath())
 	}
 }

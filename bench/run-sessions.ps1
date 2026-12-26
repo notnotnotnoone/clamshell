@@ -98,6 +98,29 @@ function Stop-Detached {
     Remove-Item -Path $detachPidPath -Force -ErrorAction SilentlyContinue
 }
 
+# Runs a program and logs its output. PowerShell 5.1 turns redirected stderr output into errors,
+# which 'Stop' would throw. Check $LASTEXITCODE afterwards.
+function Invoke-Logged {
+    param([string]$Exe, [object[]]$Arguments, [switch]$Show)
+    $ErrorActionPreference = 'Continue'
+    & $Exe @Arguments 2>&1 | ForEach-Object {
+        Add-Content -Path $logPath -Value "$_"
+        if ($Show) { Write-Host "$_" }
+    }
+}
+
+function Invoke-Thaw {
+    Invoke-Logged $coma @('thaw')
+    if ($LASTEXITCODE -ne 0) { Log "WARNING: coma thaw failed (exit $LASTEXITCODE) - run it again by hand" }
+}
+
+function Get-ComaMode {
+    $ErrorActionPreference = 'Continue'
+    $raw = & $coma status --json 2>$null | Out-String
+    if ($LASTEXITCODE -ne 0) { return $null }
+    try { return ($raw | ConvertFrom-Json).mode } catch { return $null }
+}
+
 # --- detach: hand the whole run to the WMI provider host and return ---------
 if ($Detach) {
     $done = Get-DoneCount
@@ -113,13 +136,11 @@ if ($Detach) {
 }
 
 # --- one-off safety: never start while frozen -------------------------------
-try {
-    $st = (& $coma status --json 2>$null | Out-String).Trim() | ConvertFrom-Json
-    if ($st -and $st.mode -ne 'normal') {
-        Log "mode was '$($st.mode)' on startup - thawing first"
-        & $coma thaw 2>&1 | ForEach-Object { Add-Content -Path $logPath -Value $_ }
-    }
-} catch { }
+$mode = Get-ComaMode
+if ($mode -and $mode -ne 'normal') {
+    Log "mode was '$mode' on startup - thawing first"
+    Invoke-Thaw
+}
 
 $done = Get-DoneCount
 $todo = $Target - $done
@@ -160,17 +181,14 @@ try {
         $ok = $false
         for ($attempt = 1; $attempt -le $MaxAttemptsPerSession -and -not $ok; $attempt++) {
             Log "attempt $attempt of $MaxAttemptsPerSession"
-            & powershell @benchArgs 2>&1 | ForEach-Object {
-                Add-Content -Path $logPath -Value $_
-                Write-Host $_
-            }
+            Invoke-Logged 'powershell' $benchArgs -Show
             $code = $LASTEXITCODE
             if ($code -eq 0) {
                 $ok = $true
                 Log "session $i ok"
             } else {
                 Log "session $i failed (exit $code) - thawing and retrying in ${RetryDelaySec}s"
-                & $coma thaw 2>&1 | ForEach-Object { Add-Content -Path $logPath -Value $_ }
+                Invoke-Thaw
                 Start-Sleep -Seconds $RetryDelaySec
             }
         }
@@ -179,7 +197,7 @@ try {
 }
 finally {
     # Never leave the machine frozen, and never leave a stale scheduled task.
-    & $coma thaw 2>&1 | ForEach-Object { Add-Content -Path $logPath -Value $_ }
+    Invoke-Thaw
     Stop-Detached
     $final = Get-DoneCount
     Log "=== run-sessions end: $final/$Target sessions collected$(if ($failed) { ' (stopped early)' }) ==="

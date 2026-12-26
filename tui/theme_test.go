@@ -30,14 +30,5 @@ func TestThemeForMode(t *testing.T) {
 		if got.GradientAt(1).Hex() != tc.wantStop4 {
 			t.Errorf("mode %q: bottom stop=%s want %s", tc.mode, got.GradientAt(1).Hex(), tc.wantStop4)
 		}
-		if got.CardStyle(32).Render("hi") == "" {
-			t.Errorf("mode %q: CardStyle rendered empty", tc.mode)
-		}
-		if got.DrawerStyle(40, 12).Render("hi") == "" {
-			t.Errorf("mode %q: DrawerStyle rendered empty", tc.mode)
-		}
-		if got.FooterStyle().Render("v vitals") == "" {
-			t.Errorf("mode %q: FooterStyle rendered empty", tc.mode)
-		}
 	}
 }

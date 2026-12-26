@@ -10,18 +10,18 @@ import (
 
 // Status is battery percent, charging state, wattage, capacity, health, and remaining time.
 type Status struct {
-	Percent       int
-	Charging      bool
-	Discharging   bool
-	ACOnline      bool
-	NoBattery     bool
-	RemainingSec  int     // -1 when unknown or charging/AC
-	RemainingWh   float64 // 0 when unknown
-	FullChargeWh  float64 // 0 when unknown
-	DesignWh      float64 // 0 when unknown
-	RateWatts     float64 // positive = charging, negative = discharging
-	HealthPct     int     // -1 when unknown
-	CycleCount    int     // -1 when unknown
+	Percent      int
+	Charging     bool
+	Discharging  bool
+	ACOnline     bool
+	NoBattery    bool
+	RemainingSec int     // -1 when unknown or charging/AC
+	RemainingWh  float64 // 0 when unknown
+	FullChargeWh float64 // 0 when unknown
+	DesignWh     float64 // 0 when unknown
+	RateWatts    float64 // positive = charging, negative = discharging
+	HealthPct    int     // -1 when unknown
+	CycleCount   int     // -1 when unknown
 }
 
 type sysPowerStatus struct {
@@ -85,36 +85,70 @@ var guidDeviceBattery = windows.GUID{
 	Data4: [8]byte{0xbc, 0xf7, 0x00, 0xaa, 0x00, 0xb7, 0xb3, 0x2a},
 }
 
+const (
+	batteryFlagNone    = 128
+	batteryFlagUnknown = 255
+	percentUnknown     = 255
+	acOffline          = 0
+	acOnline           = 1
+	acUnknown          = 255
+)
+
+var procGetSystemPowerStatus = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetSystemPowerStatus")
+
+func powerStatus() (sysPowerStatus, error) {
+	var s sysPowerStatus
+	if r, _, err := procGetSystemPowerStatus.Call(uintptr(unsafe.Pointer(&s))); r == 0 {
+		return s, err
+	}
+	return s, nil
+}
+
+func (s sysPowerStatus) noBattery() bool {
+	return s.BatteryFlag != batteryFlagUnknown && s.BatteryFlag&batteryFlagNone != 0
+}
+
+// Quick reads only the battery percent and the power source, cheap enough to
+// poll. ok is false when there is no battery or Windows does not know; the
+// other values then fall back to the harmless guess, a full battery on AC.
+func Quick() (percent int, onAC bool, ok bool) {
+	s, err := powerStatus()
+	if err != nil {
+		return 100, true, false
+	}
+	return s.quick()
+}
+
+func (s sysPowerStatus) quick() (percent int, onAC bool, ok bool) {
+	if s.noBattery() {
+		return 100, true, false
+	}
+	percent, ok = 100, true
+	if s.BatteryLifePct <= 100 {
+		percent = int(s.BatteryLifePct)
+	} else {
+		ok = false
+	}
+	if s.ACLineStatus != acOffline && s.ACLineStatus != acOnline {
+		ok = false
+	}
+	return percent, s.ACLineStatus != acOffline, ok
+}
+
 // Read via kernel32 GetSystemPowerStatus + powrprof SystemBatteryState + battery IOCTL. No mutation.
 func Read() (Status, error) {
-	dll := windows.NewLazySystemDLL("kernel32.dll")
-	fn := dll.NewProc("GetSystemPowerStatus")
-	var s sysPowerStatus
-	r, _, e := fn.Call(uintptr(unsafe.Pointer(&s)))
-	if r == 0 {
-		if e != nil {
-			return Status{}, e
-		}
-		return Status{}, windows.Errno(1)
+	s, err := powerStatus()
+	if err != nil {
+		return Status{}, err
 	}
-	st := Status{
-		Percent:      int(s.BatteryLifePct),
-		RemainingSec: -1,
-		HealthPct:    -1,
-		CycleCount:   -1,
-	}
-	if s.BatteryFlag == 128 || s.BatteryLifePct == 255 {
-		st.NoBattery = true
-		st.Percent = 100
-	}
-	st.Charging = s.ACLineStatus == 1
-	st.ACOnline = s.ACLineStatus == 1
+	sbs, sbsOK := readSystemBatteryState()
+	st := baseStatus(s, sbs, sbsOK)
 	if !st.NoBattery && s.BatteryLifeTime != unknownBatteryVal && s.BatteryLifeTime > 0 && !st.Charging {
 		st.RemainingSec = int(s.BatteryLifeTime)
 	}
 
 	if !st.NoBattery {
-		if sbs, ok := readSystemBatteryState(); ok {
+		if sbsOK {
 			if sbs.AcOnLine != 0 {
 				st.ACOnline = true
 			}
@@ -158,6 +192,26 @@ func Read() (Status, error) {
 	}
 
 	return st, nil
+}
+
+// baseStatus settles presence, percent and power source, falling back to the
+// battery driver's own numbers for whatever GetSystemPowerStatus does not know.
+func baseStatus(s sysPowerStatus, sbs systemBatteryState, sbsOK bool) Status {
+	st := Status{Percent: 100, RemainingSec: -1, HealthPct: -1, CycleCount: -1}
+	st.NoBattery = s.noBattery() || (s.BatteryFlag == batteryFlagUnknown && s.BatteryLifePct == percentUnknown && !sbsOK)
+	if st.NoBattery {
+		st.ACOnline = true
+		return st
+	}
+	switch {
+	case s.BatteryLifePct <= 100:
+		st.Percent = int(s.BatteryLifePct)
+	case sbsOK && sbs.MaxCapacity > 0 && sbs.MaxCapacity != unknownBatteryVal && sbs.RemainingCapacity != unknownBatteryVal:
+		st.Percent = min(100, int(uint64(sbs.RemainingCapacity)*100/uint64(sbs.MaxCapacity)))
+	}
+	st.ACOnline = s.ACLineStatus == acOnline || (s.ACLineStatus == acUnknown && sbsOK && sbs.AcOnLine != 0)
+	st.Charging = st.ACOnline
+	return st
 }
 
 func readSystemBatteryState() (systemBatteryState, bool) {

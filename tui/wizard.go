@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/charmbracelet/bubbles/cursor"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -11,258 +12,259 @@ import (
 
 const maxVisibleWifi = 7
 
+// WizardModel is the optional setup. Nothing in it is required.
 type WizardModel struct {
-	backend  Backend
-	step     int // 0=hotspot, 1=webhook, 2=prompts
-	hsInput  textinput.Model
-	whInput  textinput.Model
-	profiles []string
-	profIdx  int
-	prompts  PromptsModel
-	buzzMsg  string
-	buzzErr  bool
-	errMsg   string
+	backend     Backend
+	step        int // 0=hotspot, 1=webhook, 2=prompts
+	hsInput     textinput.Model
+	whInput     textinput.Model
+	profiles    []string
+	wifiLoading bool
+	profIdx     int
+	prompts     PromptsModel
+	buzzing     bool
+	buzzMsg     string
+	buzzErr     bool
+	errMsg      string
+}
+
+type wifiLoadedMsg []string
+type buzzDoneMsg struct {
+	webhook string
+	err     error
 }
 
 func NewWizardModel(b Backend) WizardModel {
 	cfg, _ := b.LoadSetupConfig()
-
-	hs := textinput.New()
-	hs.Prompt = "› "
-	hs.Placeholder = "Pixel_HS"
-	hs.SetValue(cfg.HotspotName)
+	input := func(value string, limit int) textinput.Model {
+		in := textinput.New()
+		in.Prompt = "› "
+		in.Placeholder = "none"
+		in.CharLimit = limit
+		in.Cursor.SetMode(cursor.CursorStatic)
+		in.SetValue(value)
+		return in
+	}
+	hs := input(cfg.HotspotName, 64)
 	hs.Focus()
-	hs.CharLimit = 64
-	hs.Width = 36
-
-	wh := textinput.New()
-	wh.Prompt = "› "
-	wh.Placeholder = "https://discord.com/api/webhooks/..."
-	wh.SetValue(cfg.DiscordWebhook)
+	wh := input(cfg.DiscordWebhook, 256)
 	wh.EchoMode = textinput.EchoPassword
-	wh.CharLimit = 256
-	wh.Width = 36
 
 	return WizardModel{
-		backend:  b,
-		step:     0,
-		hsInput:  hs,
-		whInput:  wh,
-		profiles: b.ListWifiProfiles(),
-		profIdx:  -1,
-		prompts:  NewPromptsModel(b),
+		backend:     b,
+		hsInput:     hs,
+		whInput:     wh,
+		wifiLoading: true,
+		profIdx:     -1,
+		prompts:     NewPromptsModel(b),
 	}
 }
 
-func (w WizardModel) saveAndFinish() (WizardModel, tea.Cmd, bool) {
+// Init loads the slow parts (Wi-Fi scan, prompt files) in the background.
+func (w WizardModel) Init() tea.Cmd {
+	b := w.backend
+	return tea.Batch(func() tea.Msg { return wifiLoadedMsg(b.ListWifiProfiles()) }, w.prompts.Init())
+}
+
+func (w WizardModel) save() (WizardModel, tea.Cmd, bool) {
 	cfg := SetupConfig{
 		HotspotName:    strings.TrimSpace(w.hsInput.Value()),
 		DiscordWebhook: strings.TrimSpace(w.whInput.Value()),
 	}
 	if err := w.backend.SaveSetupConfig(cfg); err != nil {
-		w.errMsg = fmt.Sprintf("save failed: %v", err)
+		w.errMsg = strings.TrimSpace("Could not save. " + plainReason(err))
 		return w, nil, false
 	}
 	return w, nil, true
 }
 
+func (w *WizardModel) goTo(step int) {
+	w.step, w.errMsg = step, ""
+	w.hsInput.Blur()
+	w.whInput.Blur()
+	switch step {
+	case 0:
+		w.hsInput.Focus()
+	case 1:
+		w.whInput.Focus()
+	}
+}
+
 func (w WizardModel) Update(msg tea.Msg) (WizardModel, tea.Cmd, bool) {
-	k, isKey := msg.(tea.KeyMsg)
+	var cmd tea.Cmd
+	switch msg := msg.(type) {
+	case wifiLoadedMsg:
+		w.profiles, w.wifiLoading, w.profIdx = msg, false, -1
+		return w, nil, false
+	case promptsMsg:
+		w.prompts, cmd, _ = w.prompts.Update(msg)
+		return w, cmd, false
+	case buzzDoneMsg:
+		w.buzzing = false
+		if msg.webhook != strings.TrimSpace(w.whInput.Value()) {
+			return w, nil, false // the address changed since, so the result no longer applies
+		}
+		w.buzzMsg, w.buzzErr = "✓ buzz sent", msg.err != nil
+		if msg.err != nil {
+			reason := strings.ReplaceAll(plainReason(msg.err), msg.webhook, MaskWebhook(msg.webhook))
+			w.buzzMsg = strings.TrimSpace("✕ Not sent. " + reason)
+		}
+		return w, nil, false
+	}
+
+	k := ""
+	if msg, ok := msg.(tea.KeyMsg); ok {
+		k = msg.String()
+	}
+	if k == "ctrl+s" {
+		return w.save()
+	}
 
 	switch w.step {
 	case 0:
-		if isKey {
-			switch k.String() {
-			case "esc":
-				return w, nil, true
-			case "down", "tab":
-				if len(w.profiles) > 0 {
-					w.profIdx = (w.profIdx + 1) % len(w.profiles)
-					w.hsInput.SetValue(w.profiles[w.profIdx])
-					return w, nil, false
+		switch k {
+		case "esc":
+			return w, nil, true
+		case "enter":
+			w.goTo(1)
+			return w, nil, false
+		case "down", "tab", "up", "shift+tab":
+			if n := len(w.profiles); n > 0 {
+				if k == "down" || k == "tab" {
+					w.profIdx = (w.profIdx + 1) % n
+				} else if w.profIdx--; w.profIdx < 0 {
+					w.profIdx = n - 1
 				}
-			case "up", "shift+tab":
-				if len(w.profiles) > 0 {
-					if w.profIdx <= 0 {
-						w.profIdx = len(w.profiles) - 1
-					} else {
-						w.profIdx--
-					}
-					w.hsInput.SetValue(w.profiles[w.profIdx])
-					return w, nil, false
-				}
-			case "enter":
-				if strings.TrimSpace(w.hsInput.Value()) == "" {
-					w.errMsg = "hotspot name is required"
-					return w, nil, false
-				}
-				w.errMsg = ""
-				w.step = 1
-				w.hsInput.Blur()
-				w.whInput.Focus()
-				return w, nil, false
+				w.hsInput.SetValue(w.profiles[w.profIdx])
+				w.hsInput.CursorEnd()
 			}
+			return w, nil, false
 		}
-		var cmd tea.Cmd
 		w.hsInput, cmd = w.hsInput.Update(msg)
-		return w, cmd, false
 
 	case 1:
-		if isKey {
-			switch k.String() {
-			case "esc":
-				w.step = 0
-				w.whInput.Blur()
-				w.hsInput.Focus()
-				return w, nil, false
-			case "ctrl+b":
-				if err := w.backend.TestDiscordBuzz(strings.TrimSpace(w.whInput.Value())); err != nil {
-					w.buzzMsg = fmt.Sprintf("✕ %v", err)
-					w.buzzErr = true
-				} else {
-					w.buzzMsg = "✓ buzz sent"
-					w.buzzErr = false
-				}
-				return w, nil, false
-			case "enter":
-				w.errMsg = ""
-				w.step = 2
-				w.whInput.Blur()
-				w.prompts.Refresh()
+		switch k {
+		case "esc":
+			w.goTo(0)
+			return w, nil, false
+		case "enter":
+			w.goTo(2)
+			return w, nil, false
+		case "ctrl+b":
+			hook := strings.TrimSpace(w.whInput.Value())
+			if w.buzzing || hook == "" {
 				return w, nil, false
 			}
+			b := w.backend
+			w.buzzing, w.buzzMsg, w.buzzErr = true, "Sending…", false
+			return w, func() tea.Msg { return buzzDoneMsg{hook, b.TestDiscordBuzz(hook)} }, false
 		}
-		var cmd tea.Cmd
+		before := w.whInput.Value()
 		w.whInput, cmd = w.whInput.Update(msg)
-		return w, cmd, false
+		if w.whInput.Value() != before {
+			w.buzzMsg = ""
+		}
 
-	default: // step 2: prompts + explicit skip
-		if isKey && k.String() == "s" {
-			return w.saveAndFinish()
-		}
-		var cmd tea.Cmd
-		var done bool
-		w.prompts, cmd, done = w.prompts.Update(msg)
-		if done {
-			return w.saveAndFinish()
-		}
-		return w, cmd, false
-	}
-}
-
-func (w WizardModel) FooterText() string {
-	switch w.step {
-	case 0:
-		if len(w.profiles) > 0 {
-			return "↑/↓ cycle wi-fi"
-		}
-		return ""
-	case 1:
-		return "ctrl+b test buzz"
 	default:
-		return "a all     c copy     s skip"
+		switch strings.ToLower(k) {
+		case "s":
+			return w.save()
+		case "esc":
+			w.goTo(1)
+			return w, nil, false
+		}
+		w.prompts, cmd, _ = w.prompts.Update(msg)
 	}
+	return w, cmd, false
 }
 
-func (w WizardModel) ViewCard(theme Theme) string {
-	title := lipgloss.NewStyle().Foreground(theme.Bright).Background(theme.Surface).Bold(true)
-	dim := lipgloss.NewStyle().Foreground(theme.Muted).Background(theme.Surface)
-	accent := lipgloss.NewStyle().Foreground(theme.Accent).Background(theme.Surface)
-	sel := lipgloss.NewStyle().Foreground(theme.Bright).Background(theme.Surface).Bold(true)
-	errSt := lipgloss.NewStyle().Foreground(theme.Danger).Background(theme.Surface)
-	rule := lipgloss.NewStyle().Foreground(theme.Border).Background(theme.Surface).Render(strings.Repeat("─", 40))
-
-	// Harmonize textinput colors directly with the active gradient theme.
-	styleInput := func(in textinput.Model) textinput.Model {
-		in.PromptStyle = lipgloss.NewStyle().Foreground(theme.Accent).Background(theme.Surface)
-		in.TextStyle = lipgloss.NewStyle().Foreground(theme.Bright).Background(theme.Surface)
-		in.PlaceholderStyle = lipgloss.NewStyle().Foreground(theme.Muted).Background(theme.Surface)
-		in.Cursor.Style = lipgloss.NewStyle().Foreground(theme.Accent)
-		return in
+func (w WizardModel) Footer() []string {
+	switch w.step {
+	case 0:
+		return []string{"enter next", "↑/↓ pick wi-fi", "ctrl+s save", "esc close"}
+	case 1:
+		return []string{"enter next", "ctrl+b test buzz", "ctrl+s save", "esc back"}
 	}
-	hsView := styleInput(w.hsInput).View()
-	whView := styleInput(w.whInput).View()
+	return []string{"s save and close", "enter install", "a all", "c copy", "esc back"}
+}
 
-	var body strings.Builder
+func (w WizardModel) View(theme Theme, maxW, maxH int) string {
+	on := func(c lipgloss.Color) lipgloss.Style {
+		return lipgloss.NewStyle().Foreground(c).Background(theme.Surface)
+	}
+	title, dim, danger := on(theme.Bright).Bold(true), on(theme.Muted), on(theme.Danger)
+	want := 48
+	if w.step == 2 {
+		want = 56
+	}
+	inner := max(4, min(want, maxW-2)-4)
+	roomy := maxH >= CompactMinHeight
+	var out []string
+	add := func(style lipgloss.Style, s string, most int) {
+		for _, l := range wrap(s, inner, most) {
+			out = append(out, style.Render(l))
+		}
+	}
+	head := func(step, name, help string) {
+		add(dim, step, 1)
+		add(title, name, 1)
+		if w.errMsg != "" {
+			add(danger, w.errMsg, 3)
+		} else if roomy && help != "" {
+			add(dim, help, 2)
+		}
+		if roomy {
+			out = append(out, "")
+		}
+	}
+	field := func(in textinput.Model) {
+		in.Width = max(1, inner-4)
+		in.PromptStyle, in.TextStyle, in.PlaceholderStyle = on(theme.Accent), on(theme.Bright), dim
+		in.Cursor.Style, in.Cursor.TextStyle = on(theme.Accent), on(theme.Bright)
+		out = append(out, in.View(), on(theme.Border).Render(strings.Repeat("─", inner)))
+	}
 
 	switch w.step {
 	case 0:
-		body.WriteString(dim.Render("SETUP · 1/3") + "\n")
-		body.WriteString(title.Render("HOTSPOT NAME") + "\n\n")
-		body.WriteString(hsView + "\n")
-		body.WriteString(rule + "\n")
-		if len(w.profiles) > 0 {
-			counter := fmt.Sprintf("Wi-Fi (%d)", len(w.profiles))
-			if w.profIdx >= 0 {
-				counter = fmt.Sprintf("Wi-Fi (%d/%d)", w.profIdx+1, len(w.profiles))
-			}
-			body.WriteString("\n" + dim.Render(counter) + "\n")
-			start, end := wifiWindow(len(w.profiles), w.profIdx, maxVisibleWifi)
-			for i := start; i < end; i++ {
-				if i == w.profIdx {
-					body.WriteString(sel.Render("› "+w.profiles[i]) + "\n")
-				} else {
-					body.WriteString(dim.Render("  "+w.profiles[i]) + "\n")
-				}
-			}
-			if end < len(w.profiles) {
-				body.WriteString(dim.Render(fmt.Sprintf("  … +%d more", len(w.profiles)-end)) + "\n")
-			}
+		head("SETUP · 1/3", "HOTSPOT (OPTIONAL)", "The phone hotspot you use on the go. Leave it empty if you have none.")
+		field(w.hsInput)
+		if w.wifiLoading {
+			add(dim, "Looking for saved Wi-Fi…", 1)
+			break
 		}
-		if w.errMsg != "" {
-			body.WriteString("\n" + errSt.Render(w.errMsg))
+		rows := maxH - 3 - len(out) // border and the "more" line
+		if roomy {
+			rows -= 2
+		}
+		start, end := window(len(w.profiles), w.profIdx, max(0, min(maxVisibleWifi, rows)))
+		for i := start; i < end; i++ {
+			mark, style := "  ", dim
+			if i == w.profIdx {
+				mark, style = "› ", title
+			}
+			out = append(out, style.Render(clip(mark+clean(w.profiles[i]), inner)))
+		}
+		if end < len(w.profiles) {
+			add(dim, fmt.Sprintf("  … +%d more", len(w.profiles)-end), 1)
 		}
 
 	case 1:
-		body.WriteString(dim.Render("SETUP · 2/3") + "\n")
-		body.WriteString(title.Render("DISCORD WEBHOOK (OPTIONAL)") + "\n\n")
-		body.WriteString(whView + "\n")
-		body.WriteString(rule + "\n")
+		head("SETUP · 2/3", "DISCORD WEBHOOK (OPTIONAL)", "Get alerts in a Discord channel. Leave it empty to skip.")
+		field(w.whInput)
 		if v := strings.TrimSpace(w.whInput.Value()); v != "" {
-			body.WriteString("\n" + dim.Render("Saved as: "+MaskWebhook(v)))
+			add(dim, "Shown as "+MaskWebhook(v), 2)
 		}
 		if w.buzzMsg != "" {
-			st := accent
+			style := on(theme.Accent)
 			if w.buzzErr {
-				st = errSt
+				style = danger
 			}
-			body.WriteString("\n" + st.Render(w.buzzMsg))
+			add(style, w.buzzMsg, 3)
 		}
 
 	default:
-		body.WriteString(dim.Render("SETUP · 3/3") + "\n")
-		body.WriteString(title.Render("AGENT PROMPTS") + "\n\n")
-		body.WriteString(w.prompts.ViewCard(theme, true))
-		body.WriteString("\n" + theme.PillStyle(false).Render("s · skip & finish"))
-		if w.errMsg != "" {
-			body.WriteString("\n" + errSt.Render(w.errMsg))
-		}
+		head("SETUP · 3/3", "AGENT PROMPTS (OPTIONAL)", "")
+		out = append(out, w.prompts.lines(theme, inner, maxH-4-len(out))...)
 	}
-
-	width := 48
-	if w.step == 2 {
-		width = 56
-	}
-	return theme.CardStyle(width).Align(lipgloss.Left).Render(strings.TrimRight(body.String(), "\n"))
-}
-
-func (w WizardModel) View(theme Theme) string {
-	return w.ViewCard(theme)
-}
-
-func wifiWindow(total, cur, limit int) (int, int) {
-	if total <= limit {
-		return 0, total
-	}
-	if cur < 0 {
-		return 0, limit
-	}
-	start := cur - limit/2
-	if start < 0 {
-		start = 0
-	}
-	if start+limit > total {
-		start = total - limit
-	}
-	return start, start + limit
+	return card(theme, out, want, maxW, maxH)
 }

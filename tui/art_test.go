@@ -3,8 +3,6 @@ package tui
 import (
 	"strings"
 	"testing"
-
-	tea "github.com/charmbracelet/bubbletea"
 )
 
 func TestClamshellFramesDistinct(t *testing.T) {
@@ -49,54 +47,5 @@ func TestBatteryBar(t *testing.T) {
 	withLife := BatteryBarWithLife(84, 10, "4h 18m")
 	if !strings.Contains(withLife, "84%") || !strings.Contains(withLife, "4h 18m") {
 		t.Errorf("expected battery bar with remaining life, got %q", withLife)
-	}
-}
-
-func TestRenderBackdropDimensions(t *testing.T) {
-	for _, mode := range []string{"normal", "coma", "deep-coma", "critical"} {
-		bg := RenderBackdrop(ThemeForMode(mode), 40, 12)
-		lines := strings.Split(bg, "\n")
-		if len(lines) != 12 {
-			t.Errorf("mode %q: got %d lines want 12", mode, len(lines))
-		}
-	}
-}
-
-func TestCompositeCenterPreservesForeground(t *testing.T) {
-	th := ThemeForMode("coma")
-	bg := RenderBackdrop(th, 60, 20)
-	fg := th.CardStyle(24).Render("COMA 78%")
-	out := CompositeCenter(bg, fg, 60, 20)
-	if !strings.Contains(out, "COMA 78%") {
-		t.Errorf("expected foreground text preserved in composite output")
-	}
-	if len(strings.Split(out, "\n")) != 20 {
-		t.Errorf("expected 20 output lines, got %d", len(strings.Split(out, "\n")))
-	}
-}
-
-func TestRenderFloatingVitalsFitsAndShowsAllPanes(t *testing.T) {
-	b := NewDemoBackend("normal")
-	m := NewModel(b, Options{DemoMode: "normal"})
-	tm, _ := m.Update(tea.WindowSizeMsg{Width: 110, Height: 34})
-	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'v'}})
-	for i := 0; i < 15; i++ {
-		tm, _ = tm.Update(animTickMsg{})
-	}
-	out := tm.View()
-	lines := strings.Split(out, "\n")
-	if len(lines) != 34 {
-		t.Fatalf("expected 34 rows, got %d", len(lines))
-	}
-	for _, want := range []string{
-		"4h 18m",
-		"SYSTEM & POWER VITALS",
-		"PROTECTED WORKLOAD",
-		"VISIBLE NETWORKS",
-		"Campus-WiFi",
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("expected floating vitals view to contain %q", want)
-		}
 	}
 }

@@ -1,5 +1,7 @@
 # Clamshell — Backend Build Spec (Go, Phase 1)
 
+> The first build plan, kept for history. Where it differs, `superpowers/specs/2026-12-24-auto-coma-design.md` and the code are right.
+
 ## 0. Stack / layout
 
 Go 1.22+, `golang.org/x/sys/windows` only. Single `coma.exe`, zero deps.
