@@ -246,11 +246,12 @@ func (d *DemoBackend) InspectVitals(dryRun bool) VitalsSnapshot {
 			{Name: "node.exe", Count: 2, Role: "descendant"},
 		},
 		Frozen: []ProcessGroup{
-			{Name: "chrome.exe", Count: 8, Role: "bloat"},
-			{Name: "msedge.exe", Count: 4, Role: "bloat"},
-			{Name: "Figma.exe", Count: 2, Role: "bloat"},
+			{Name: "Canva.exe", Count: 6, Role: "bloat"},
+			{Name: "Notion.exe", Count: 5, Role: "bloat"},
+			{Name: "Obsidian.exe", Count: 3, Role: "bloat"},
 		},
 		Throttled: []ProcessGroup{
+			{Name: "chrome.exe", Count: 8, Role: "EcoQoS"},
 			{Name: "Discord.exe", Count: 1, Role: "EcoQoS"},
 			{Name: "Spotify.exe", Count: 1, Role: "EcoQoS"},
 		},
