@@ -69,12 +69,20 @@ function Get-BatteryPct {
     return $null
 }
 
+# PowerShell 5.1 turns redirected stderr output into errors, which 'Stop' would throw.
 function Get-ComaStatus {
-    try {
-        $raw = & $coma status --json 2>$null | Out-String
-        if ($raw.Trim()) { return $raw | ConvertFrom-Json }
-    } catch { }
-    return $null
+    $ErrorActionPreference = 'Continue'
+    $raw = & $coma status --json 2>$null | Out-String
+    if ($LASTEXITCODE -ne 0) { return $null }
+    try { return $raw | ConvertFrom-Json } catch { return $null }
+}
+
+function Invoke-Thaw {
+    $ErrorActionPreference = 'Continue'
+    $out = & $coma thaw 2>&1 | ForEach-Object { "$_" }
+    if ($LASTEXITCODE -eq 0) { return $true }
+    Write-Warning "coma thaw failed (exit $LASTEXITCODE): $($out -join ' ')"
+    return $false
 }
 
 function Get-PerfCounters {
@@ -296,11 +304,12 @@ function Invoke-Arm {
     finally {
         if ($Name -eq 'coma') {
             Write-Host '  Thawing...'
-            & $coma thaw 2>$null | Out-Null
+            $thawed = Invoke-Thaw
             if ($comaProc -and -not $comaProc.HasExited) {
                 try { $comaProc.WaitForExit(3000) | Out-Null } catch { }
                 if (-not $comaProc.HasExited) { try { $comaProc.Kill() } catch { } }
             }
+            if (-not $thawed) { throw 'Coma did not thaw, so the next arm would measure the wrong thing.' }
         }
     }
 
@@ -571,7 +580,7 @@ finally {
     }
     # Safety: never leave the laptop in coma after the bench.
     $st = Get-ComaStatus
-    if ($st -and $st.mode -ne 'normal') { & $coma thaw 2>$null | Out-Null }
+    if ($st -and $st.mode -ne 'normal') { $null = Invoke-Thaw }
 }
 
 Write-Host ''

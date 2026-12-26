@@ -14,13 +14,7 @@ type failingPromptBackend struct {
 }
 
 func (f *failingPromptBackend) InstallPrompt(agent string) (PromptItem, error) {
-	return PromptItem{
-		Agent:     agent,
-		Path:      "/readonly/AGENTS.md",
-		Installed: false,
-		Err:       "permission denied",
-		FixPrompt: "Append coma managed block to /readonly/AGENTS.md",
-	}, errors.New("permission denied")
+	return PromptItem{FixPrompt: "Append coma managed block to /readonly/AGENTS.md"}, errors.New("permission denied")
 }
 
 func (f *failingPromptBackend) CopyToClipboard(text string) error {
@@ -30,79 +24,58 @@ func (f *failingPromptBackend) CopyToClipboard(text string) error {
 	return f.DemoBackend.CopyToClipboard(text)
 }
 
-func TestPromptsInstallAndCopyFixPrompt(t *testing.T) {
+func TestFailedInstallOffersFixPrompt(t *testing.T) {
 	demo := NewDemoBackend("normal")
-	fb := &failingPromptBackend{DemoBackend: demo}
-	m := NewPromptsModel(fb)
-
-	// Press Enter on first item -> triggers failing install, surfaces fixPrompt.
-	m, _, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	view := m.View(ThemeForMode("normal"), false)
-	if !strings.Contains(view, "Copy fix prompt") && !strings.Contains(view, "copy fix prompt") {
-		t.Fatalf("expected Copy fix prompt hint after failed install, got:\n%s", view)
-	}
-
-	// Press 'c' -> copies fix prompt to clipboard.
-	m, _, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
+	m := press(press(open(t, &failingPromptBackend{DemoBackend: demo}, 100, 40), "p"), "enter")
+	wantText(t, m, "✕ claude", "Copy fix prompt")
+	m = press(m, "c")
 	if !strings.Contains(demo.lastClip, "Append coma managed block") {
-		t.Fatalf("expected fix prompt copied to clipboard, got %q", demo.lastClip)
+		t.Fatalf("copied %q", demo.lastClip)
 	}
-
-	// Press Esc -> signals done=true.
-	_, _, done := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if !done {
-		t.Fatal("expected Esc to return done=true")
-	}
+	wantText(t, press(m, "esc"), "turn on Auto")
 }
 
-func TestPromptsNavigationInstallAllUninstallAndClipboardFallback(t *testing.T) {
-	demo := NewDemoBackend("coma")
-	fb := &failingPromptBackend{DemoBackend: demo, clipErr: errors.New("no clipboard")}
-	m := NewPromptsModel(fb)
+func TestClipboardFailureShowsTheText(t *testing.T) {
+	b := &failingPromptBackend{DemoBackend: NewDemoBackend("normal"), clipErr: errors.New("no clipboard")}
+	m := press(press(open(t, b, 100, 40), "p"), "c")
+	wantText(t, m, "clipboard unavailable", "<!-- coma:start -->")
+}
 
-	// Embedded view omits header and footer.
-	embedded := m.View(ThemeForMode("coma"), true)
-	if strings.Contains(embedded, "AGENT PROMPTS") {
-		t.Fatalf("expected embedded view to omit header, got:\n%s", embedded)
-	}
+func TestOutdatedPromptIsUpdatedWithEnter(t *testing.T) {
+	demo := NewDemoBackend("normal")
+	demo.prompts[0].Outdated = true
+	m := press(open(t, demo, 60, 24), "p")
+	wantText(t, m, "› ● claude       outdated, enter to update")
+	m = press(m, "enter")
+	wantText(t, m, "✓ updated claude", "› ● claude       ~/.claude/CLAUDE.md")
+}
 
-	// Move down to 3rd item (antigravity, initially uninstalled) and install via DemoBackend directly.
-	m2 := NewPromptsModel(demo)
-	m2, _, _ = m2.Update(tea.KeyMsg{Type: tea.KeyDown})
-	m2, _, _ = m2.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
-	if m2.cursor != 2 {
-		t.Fatalf("expected cursor at 2, got %d", m2.cursor)
-	}
-	m2, _, _ = m2.Update(tea.KeyMsg{Type: tea.KeySpace})
-	if !m2.items[2].Installed {
-		t.Fatalf("expected antigravity to be installed")
-	}
+type someInstallBackend struct{ *DemoBackend }
 
-	// Uninstall selected item.
-	m2, _, _ = m2.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'u'}})
-	if m2.items[2].Installed {
-		t.Fatalf("expected antigravity to be uninstalled")
-	}
+func (b someInstallBackend) InstallAllPrompts() ([]PromptItem, error) {
+	it, err := b.InstallPrompt("antigravity")
+	return []PromptItem{it}, err
+}
 
-	// Install all prompts.
-	m2, _, _ = m2.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
-	for _, it := range m2.items {
+func TestInstallAllSaysWhatItSkipped(t *testing.T) {
+	m := press(press(open(t, someInstallBackend{NewDemoBackend("normal")}, 100, 40), "p"), "a")
+	wantText(t, m, "✓ installed 1, skipped 5 not used here", "● antigravity", "○ opencode")
+}
+
+func TestPromptsInstallAndUninstall(t *testing.T) {
+	demo := NewDemoBackend("normal")
+	m := press(open(t, demo, 100, 40), "p")
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m = press(press(m, "j"), " ")
+	wantText(t, m, "› ● antigravity")
+	m = press(m, "U")
+	wantText(t, m, "› ○ antigravity")
+	m = press(m, "a")
+	for _, it := range demo.ListPrompts() {
 		if !it.Installed {
-			t.Fatalf("expected all prompts installed after 'a', %s was not", it.Agent)
+			t.Fatalf("%s was not installed", it.Agent)
 		}
 	}
-
-	// Move back up with 'k' and Up.
-	m2, _, _ = m2.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
-	m2, _, _ = m2.Update(tea.KeyMsg{Type: tea.KeyUp})
-	if m2.cursor != 0 {
-		t.Fatalf("expected cursor back at 0, got %d", m2.cursor)
-	}
-
-	// Clipboard error falls back to inline snippet display.
-	m, _, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
-	view := m.View(ThemeForMode("coma"), false)
-	if !strings.Contains(view, "clipboard unavailable") || !strings.Contains(view, "<!-- coma:start -->") {
-		t.Fatalf("expected inline fallback snippet when clipboard fails, got:\n%s", view)
-	}
+	m = press(press(m, "k"), "k")
+	wantText(t, m, "› ● claude")
 }

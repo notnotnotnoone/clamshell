@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/charmbracelet/lipgloss"
 )
@@ -13,6 +14,7 @@ const (
 	BackdropASCIIRamp BackdropKind = "ascii-ramp"
 	BackdropDiamonds  BackdropKind = "diamonds"
 	BackdropScanlines BackdropKind = "scanlines"
+	BackdropNone      BackdropKind = "none"
 )
 
 type RGB struct {
@@ -58,6 +60,7 @@ type Theme struct {
 	Name     string
 	Mode     string
 	Backdrop BackdropKind
+	Plain    bool // NO_COLOR: buttons need brackets because they have no fill
 	Stops    [5]RGB
 	Surface  lipgloss.Color
 	Muted    lipgloss.Color
@@ -173,68 +176,36 @@ func ThemeForMode(mode string) Theme {
 	}
 }
 
-func (t Theme) CardStyle(width int) lipgloss.Style {
-	return lipgloss.NewStyle().
-		Width(width).
-		Background(t.Surface).
-		Foreground(t.Text).
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(t.Border).
-		BorderBackground(t.Surface).
-		Padding(1, 2).
-		Align(lipgloss.Center)
-}
-
-func (t Theme) DrawerStyle(width, height int) lipgloss.Style {
-	s := lipgloss.NewStyle().
-		Width(width).
-		Background(t.Surface).
-		Foreground(t.Text).
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(t.Border).
-		BorderBackground(t.Surface).
-		Padding(1, 2)
-	if height > 0 {
-		s = s.Height(height)
+// luminance is the WCAG relative luminance.
+func luminance(c RGB) float64 {
+	lin := func(v uint8) float64 {
+		f := float64(v) / 255
+		if f <= 0.03928 {
+			return f / 12.92
+		}
+		return math.Pow((f+0.055)/1.055, 2.4)
 	}
-	return s
+	return 0.2126*lin(c.R) + 0.7152*lin(c.G) + 0.0722*lin(c.B)
 }
 
-func (t Theme) PillStyle(primary bool) lipgloss.Style {
-	if primary {
-		return lipgloss.NewStyle().
-			Foreground(t.Bright).
-			Background(t.Border).
-			Padding(0, 2)
+func contrast(a, b RGB) float64 {
+	hi, lo := luminance(a), luminance(b)
+	if hi < lo {
+		hi, lo = lo, hi
 	}
-	return lipgloss.NewStyle().
-		Foreground(t.Accent).
-		Background(t.Surface).
-		Padding(0, 1)
+	return (hi + 0.05) / (lo + 0.05)
 }
 
-// FooterStyle renders thin, faint, wide-spaced muted gray hints.
-func (t Theme) FooterStyle() lipgloss.Style {
-	return lipgloss.NewStyle().
-		Foreground(t.Muted).
-		Faint(true).
-		Align(lipgloss.Center)
-}
-
-func (t Theme) BadgeStyle() lipgloss.Style {
-	return lipgloss.NewStyle().
-		Foreground(t.Bright).
-		Background(t.Danger).
-		Padding(0, 1).
-		Bold(true)
-}
-
-// VitalsFrameStyle renders the outer theme-matched outline framing the expanded Vitals dashboard.
-func (t Theme) VitalsFrameStyle() lipgloss.Style {
-	return lipgloss.NewStyle().
-		Background(t.Surface).
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(t.Border).
-		BorderBackground(t.Surface).
-		Padding(0, 1)
+// readable shifts fg only as far as it takes to stay legible on this row of the gradient.
+func readable(fg, bg RGB, min float64) RGB {
+	target := RGB{0xFF, 0xFF, 0xFF}
+	if dark := (RGB{}); contrast(dark, bg) > contrast(target, bg) {
+		target = dark
+	}
+	for i := 0; i <= 10; i++ {
+		if c := LerpRGB(fg, target, float64(i)/10); contrast(c, bg) >= min {
+			return c
+		}
+	}
+	return target
 }

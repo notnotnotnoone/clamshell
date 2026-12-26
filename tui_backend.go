@@ -1,16 +1,15 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
+	"clamshell/core/autostart"
 	"clamshell/core/batt"
 	"clamshell/core/freeze"
 	"clamshell/core/netx"
@@ -18,63 +17,80 @@ import (
 	"clamshell/core/power"
 	"clamshell/core/proc"
 	"clamshell/core/prompt"
-	"clamshell/core/state"
+	"clamshell/core/session"
 	"clamshell/tui"
 )
 
 type prodTUIBackend struct{}
 
-func (prodTUIBackend) Status() tui.StatusSnapshot {
-	st := buildStatus(statePath, configPath, batteryPct, netx.SignalPct)
-	batLife := ""
-	charging := false
-	if b, err := batt.Read(); err == nil {
-		charging = b.Charging
-		batLife = batt.FormatRemaining(b.RemainingSec, b.Charging, b.NoBattery)
-	}
-	return tui.StatusSnapshot{
-		Mode:        st.Mode,
-		Battery:     st.Battery,
-		Charging:    charging,
-		BatteryLife: batLife,
-		Frozen:      st.Frozen,
-		Hotspot:     st.Hotspot,
-		Why:         st.Why,
+// tidied is closed once tidyUp has repaired what was left behind and started the helper.
+var tidied = make(chan struct{})
+
+// awaitTidy keeps the first status from showing Auto as off while the helper is still starting.
+var awaitTidy = sync.OnceFunc(waitTidied)
+
+func waitTidied() {
+	select {
+	case <-tidied:
+	case <-time.After(3 * time.Second):
 	}
 }
 
+// autoWorks is false when the helper is dead, so that turning Auto on again repairs it.
+func autoWorks() bool { return autoEnabled() && autostart.HostRunning() }
+
+func (prodTUIBackend) Status() tui.StatusSnapshot {
+	awaitTidy()
+	st := readStatus()
+	s := tui.StatusSnapshot{
+		Mode:            st.Mode,
+		Battery:         st.Battery,
+		BatteryCritical: loadConfig().BatteryCritical,
+		Frozen:          st.Frozen,
+		Hotspot:         st.Hotspot,
+		Why:             st.Why,
+		Auto:            autoWorks(),
+	}
+	if b, err := batt.Read(); err == nil {
+		s.Charging = b.Charging
+		s.BatteryLife = batt.FormatRemaining(b.RemainingSec, b.Charging, b.NoBattery)
+	}
+	if procs, err := proc.List(); err == nil {
+		s.AgentRunning = proc.HasAgent(procs)
+	}
+	return s
+}
+
+func (prodTUIBackend) AutoEnabled() bool     { return autoWorks() }
+func (prodTUIBackend) SetAuto(on bool) error { return setAuto(on) }
+
 func (prodTUIBackend) InspectVitals(dryRun bool) tui.VitalsSnapshot {
 	cfg := loadConfig()
-	st, hasState := state.Read(statePath)
-	deep := hasState == nil && st.Mode == "deep-coma"
-
-	procs, _ := proc.List()
-	self := os.Getpid()
-	anc, childRoots := proc.ProtectedRoots(procs, self)
-	kids := proc.ChildrenFrom(procs, childRoots)
+	st, active := newEngine(statePath()).Current()
+	deep := active && st.Mode == session.ModeDeep
 
 	protCounts := map[string]int{}
 	frzCounts := map[string]int{}
 	thrCounts := map[string]int{}
-
-	for _, p := range procs {
-		dec, reason := freeze.Decide(freeze.Proc{
-			PID:        p.PID,
-			Name:       p.Name,
-			ExePath:    p.ExePath,
-			IsSelf:     p.PID == self,
-			IsAncestor: anc[p.PID],
-			IsChild:    kids[p.PID],
-		}, deep)
-		switch dec {
-		case freeze.Freeze:
+	_, verdicts, _ := classifyNow(cfg.rules())
+	for _, v := range verdicts {
+		switch {
+		case v.Decision == freeze.Freeze:
+			frzCounts[v.Name]++
+		case v.Decision == freeze.Throttle:
+			thrCounts[v.Name]++
+		case v.Protected():
+			protCounts[v.Name]++
+		}
+	}
+	if active && !dryRun {
+		// Show what is really frozen, not what would be now.
+		frzCounts, thrCounts = map[string]int{}, map[string]int{}
+		for _, p := range st.Frozen {
 			frzCounts[p.Name]++
-		case freeze.Throttle:
+		}
+		for _, p := range st.Throttled {
 			thrCounts[p.Name]++
-		default:
-			if reason == "protected lineage" || reason == "agent runtime" || reason == "protected descendant" {
-				protCounts[p.Name]++
-			}
 		}
 	}
 
@@ -90,8 +106,8 @@ func (prodTUIBackend) InspectVitals(dryRun bool) tui.VitalsSnapshot {
 			SignalPct: vn.SignalPct,
 			Dbm:       vn.Dbm,
 			Band:      vn.Band,
-			IsTarget:  cfg.HotspotName != "" && strings.EqualFold(strings.TrimSpace(vn.SSID), strings.TrimSpace(cfg.HotspotName)),
-			IsCurrent: ssid != "" && strings.EqualFold(strings.TrimSpace(vn.SSID), strings.TrimSpace(ssid)),
+			IsTarget:  netx.SameSSID(vn.SSID, cfg.HotspotName),
+			IsCurrent: netx.SameSSID(vn.SSID, ssid),
 		})
 	}
 	found := netx.ContainsSSID(visibleNames, cfg.HotspotName)
@@ -103,18 +119,18 @@ func (prodTUIBackend) InspectVitals(dryRun bool) tui.VitalsSnapshot {
 	}
 
 	uptime := ""
-	planName := "Balanced"
 	cpuCap := 100
-	if hasState == nil && st.At != "" {
+	if active {
 		if t0, err := time.Parse(time.RFC3339, st.At); err == nil {
 			uptime = time.Since(t0).Round(time.Minute).String()
 		}
-		planName = "Coma"
 		cpuCap = cfg.CPUComa
 		if deep {
 			cpuCap = cfg.CPUDeep
 		}
 	}
+
+	plans, _ := power.List()
 
 	cpuLoad := -1
 	if load, err := power.CPULoadPct(); err == nil {
@@ -141,15 +157,19 @@ func (prodTUIBackend) InspectVitals(dryRun bool) tui.VitalsSnapshot {
 	}
 
 	insight := fmt.Sprintf("%d Bloat · hold-ping every %ds", sumCounts(frzCounts), cfg.HoldPingSec)
+	if !active {
+		insight = fmt.Sprintf("%d Bloat would freeze", sumCounts(frzCounts))
+	}
 	if dryRun {
 		insight = "Dry-run preview · 0 processes touched"
 	}
 
 	return tui.VitalsSnapshot{
 		Insight:   insight,
+		InComa:    active && !dryRun,
 		Protected: mapToGroups(protCounts, "alive"),
 		Frozen:    mapToGroups(frzCounts, "bloat"),
-		Throttled: mapToGroups(thrCounts, "1 E-core · 20%"),
+		Throttled: mapToGroups(thrCounts, "slowed"),
 		Net: tui.NetSnapshot{
 			SSID:          ssid,
 			SignalPct:     pct,
@@ -163,7 +183,7 @@ func (prodTUIBackend) InspectVitals(dryRun bool) tui.VitalsSnapshot {
 			Networks:      networks,
 		},
 		Power: tui.PowerSnapshot{
-			PlanName:      planName,
+			PlanName:      activePlanName(plans),
 			CPUCap:        cpuCap,
 			CPULoadPct:    cpuLoad,
 			Uptime:        uptime,
@@ -179,6 +199,15 @@ func (prodTUIBackend) InspectVitals(dryRun bool) tui.VitalsSnapshot {
 			RAMUsedPct:    ramUsedPct,
 		},
 	}
+}
+
+func activePlanName(plans []power.Plan) string {
+	for _, p := range plans {
+		if p.Active {
+			return p.Name
+		}
+	}
+	return ""
 }
 
 func sumCounts(m map[string]int) int {
@@ -202,83 +231,24 @@ func mapToGroups(m map[string]int, role string) []tui.ProcessGroup {
 	return out
 }
 
-func (prodTUIBackend) Enter(offline bool) error {
-	args := []string{"enter", "--live"}
-	if offline {
-		args = append(args, "--offline")
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	var errBuf bytes.Buffer
-	cmd := exec.Command(exe, args...)
-	cmd.Stderr = &errBuf
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		select {
-		case err := <-done:
-			if msg := strings.TrimSpace(errBuf.String()); msg != "" {
-				return fmt.Errorf("%s", msg)
-			}
-			if err != nil {
-				return err
-			}
-			if _, statErr := os.Stat(statePath); statErr != nil {
-				return fmt.Errorf("coma daemon exited before activating")
-			}
-			return nil
-		default:
-		}
-		if _, err := os.Stat(statePath); err == nil {
-			return nil
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if _, err := os.Stat(statePath); err != nil {
-		return fmt.Errorf("timed out waiting for coma daemon to start")
-	}
-	return nil
-}
+func (prodTUIBackend) Enter(offline bool) error { return requestEnter(offline) }
 
 func (prodTUIBackend) Thaw() error {
-	var errBuf bytes.Buffer
-	code := thawCore(io.Discard, &errBuf)
-	if msg := strings.TrimSpace(errBuf.String()); msg != "" {
-		return fmt.Errorf("%s", msg)
-	}
-	if code != 0 {
-		return fmt.Errorf("thaw exited with code %d", code)
-	}
-	return nil
+	_, err := requestThaw()
+	return err
 }
 
 func (prodTUIBackend) LoadSetupConfig() (tui.SetupConfig, bool) {
-	if _, err := os.Stat(configPath); err != nil {
-		return tui.SetupConfig{}, false
-	}
 	c := loadConfig()
-	return tui.SetupConfig{
-		HotspotName:    c.HotspotName,
-		DiscordWebhook: c.DiscordWebhook,
-	}, strings.TrimSpace(c.HotspotName) != ""
+	_, err := os.Stat(configPath())
+	return tui.SetupConfig{HotspotName: c.HotspotName, DiscordWebhook: c.DiscordWebhook}, err == nil
 }
 
 func (prodTUIBackend) SaveSetupConfig(sc tui.SetupConfig) error {
 	c := loadConfig()
 	c.HotspotName = sc.HotspotName
 	c.DiscordWebhook = sc.DiscordWebhook
-	b, err := json.MarshalIndent(c, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(configPath, b, 0600)
+	return saveConfig(configPath(), c)
 }
 
 func (prodTUIBackend) ListWifiProfiles() []string {
@@ -321,6 +291,7 @@ func (prodTUIBackend) ListPrompts() []tui.PromptItem {
 			Agent:     r.Agent,
 			Path:      r.Path,
 			Installed: r.Installed,
+			Outdated:  r.Outdated,
 		})
 	}
 	return out
@@ -348,6 +319,9 @@ func (p prodTUIBackend) InstallAllPrompts() ([]tui.PromptItem, error) {
 	var firstErr error
 	items := make([]tui.PromptItem, 0, len(paths))
 	for _, k := range sortedAgentKeys(paths) {
+		if !agentInUse(k, paths[k]) {
+			continue
+		}
 		it, err := p.InstallPrompt(k)
 		if err != nil && firstErr == nil {
 			firstErr = err
@@ -372,7 +346,7 @@ func (prodTUIBackend) UninstallPrompt(agent string) (tui.PromptItem, error) {
 }
 
 func (prodTUIBackend) CopyToClipboard(text string) error {
-	cmd := exec.Command("clip")
+	cmd := hidden(exec.Command("clip"))
 	cmd.Stdin = strings.NewReader(text)
 	return cmd.Run()
 }

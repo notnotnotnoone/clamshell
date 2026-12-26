@@ -1,11 +1,20 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
 
 	"golang.org/x/sys/windows"
+)
+
+// The parts that act on the machine, so tests can replace them.
+var (
+	powerAllowed  = askPowrprof
+	hibernateNow  = shutdownH
+	sleepNow      = setSuspendState
+	turnScreenOff = postMonitorOff
 )
 
 // criticalSteps is the order tried at critical battery. Hibernation is often
@@ -14,14 +23,47 @@ func criticalSteps() []powerStep {
 	return []powerStep{
 		{"hibernate", runShut},
 		{"sleep", suspend},
-		// Modern Standby (S0) machines may refuse an explicit suspend; they
-		// enter standby once the display is off.
+		// Modern Standby (S0) machines have no explicit sleep. With the screen
+		// off, Windows gets there by its own timer.
 		{"display off", displayOff},
 	}
 }
 
+// askPowrprof calls IsPwrSuspendAllowed or IsPwrHibernateAllowed. If Windows
+// has no answer the step is worth a try.
+func askPowrprof(name string) bool {
+	proc := windows.NewLazySystemDLL("powrprof.dll").NewProc(name)
+	if proc.Find() != nil {
+		return true
+	}
+	r, _, _ := proc.Call()
+	return r&0xff != 0 // BOOLEAN is one byte
+}
+
 func runShut() error {
-	out, err := exec.Command("shutdown", "/h").CombinedOutput()
+	if !powerAllowed("IsPwrHibernateAllowed") {
+		return errors.New("hibernation is not available on this machine")
+	}
+	return hibernateNow()
+}
+
+func suspend() error {
+	if !powerAllowed("IsPwrSuspendAllowed") {
+		return errors.New("this machine cannot be told to sleep")
+	}
+	return sleepNow()
+}
+
+// displayOff never returns nil: at best it ends with errScreenOffOnly.
+func displayOff() error {
+	if err := turnScreenOff(); err != nil {
+		return err
+	}
+	return errScreenOffOnly
+}
+
+func shutdownH() error {
+	out, err := hidden(exec.Command("shutdown", "/h")).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("shutdown /h: %w: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -48,7 +90,7 @@ func enableShutdownPrivilege() error {
 	return windows.AdjustTokenPrivileges(token, false, &tp, 0, nil, nil)
 }
 
-func suspend() error {
+func setSuspendState() error {
 	if err := enableShutdownPrivilege(); err != nil {
 		return fmt.Errorf("enable shutdown privilege: %w", err)
 	}
@@ -63,7 +105,7 @@ func suspend() error {
 	return nil
 }
 
-func displayOff() error {
+func postMonitorOff() error {
 	const (
 		hwndBroadcast  = 0xffff
 		wmSysCommand   = 0x0112

@@ -1,17 +1,17 @@
+// Package netx reads and joins Wi-Fi through wlanapi.dll and probes the internet connection.
+//
+// It does not shell out to netsh: that is localized, mangles non-ASCII names, can hang, and asks the same
+// WLAN service (behind the same Location gate), so it would not help as a fallback either.
 package netx
 
 import (
-	"net"
-	"net/http"
-	"os/exec"
-	"regexp"
+	"errors"
+	"fmt"
 	"sort"
-	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
-
-var sigRe = regexp.MustCompile(`(?i)signal\s*:\s*(\d+)\s*%`)
 
 // VisibleNetwork holds a scanned Wi-Fi network's SSID and signal strength.
 type VisibleNetwork struct {
@@ -21,202 +21,288 @@ type VisibleNetwork struct {
 	Band      string
 }
 
-// ParseInterfaces extracts the active SSID and signal percentage from
-// `netsh wlan show interfaces` output.
-func ParseInterfaces(out string) (ssid string, pct int) {
-	for _, line := range strings.Split(out, "\n") {
-		key, val, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-		k := strings.TrimSpace(strings.ToUpper(key))
-		if k == "SSID" && ssid == "" {
-			ssid = strings.TrimSpace(val)
-		}
+// ErrTimeout means the WLAN service did not answer in time.
+var ErrTimeout = errors.New("the Windows WLAN service is not responding")
+
+var (
+	open          = openWlan
+	callTimeout   = 3 * time.Second
+	scanWait      = 4 * time.Second // drivers finish a scan within 4 s
+	scanPoll      = 400 * time.Millisecond
+	scanEvery     = 30 * time.Second // scanning interrupts traffic, so not on every look
+	scanMu        sync.Mutex
+	lastScan      time.Time
+	inFlight      = make(chan struct{}, 4) // bounds goroutines stuck on a hung service
+	nameNormalize = strings.NewReplacer("\u2019", "'", "\u2018", "'", "\u02BC", "'", "\u00A0", " ")
+)
+
+// withWlan runs fn on its own goroutine because WLAN calls are RPCs that cannot be cancelled.
+func withWlan[T any](timeout time.Duration, fn func(wlan, []adapter) (T, error)) (T, error) {
+	type result struct {
+		v   T
+		err error
 	}
-	m := sigRe.FindStringSubmatch(out)
-	if len(m) == 2 {
-		pct, _ = strconv.Atoi(m[1])
-		return ssid, pct
+	var zero T
+	select {
+	case inFlight <- struct{}{}:
+	default:
+		return zero, ErrTimeout
 	}
-	return ssid, 0
+	done := make(chan result, 1)
+	go func() {
+		defer func() { <-inFlight }()
+		var res result
+		defer func() { done <- res }()
+		w, err := open()
+		if err != nil {
+			res.err = err
+			return
+		}
+		defer w.close()
+		as, err := w.adapters()
+		if err == nil && len(as) == 0 {
+			err = ErrNoWiFi
+		}
+		if err != nil {
+			res.err = err
+			return
+		}
+		res.v, res.err = fn(w, as)
+	}()
+	t := time.NewTimer(timeout)
+	defer t.Stop()
+	select {
+	case r := <-done:
+		return r.v, r.err
+	case <-t.C:
+		return zero, ErrTimeout
+	}
 }
 
-// ParseNetworks extracts deduplicated non-empty visible SSIDs from
-// `netsh wlan show networks` output.
-func ParseNetworks(out string) []string {
-	var ssids []string
-	seen := make(map[string]bool)
-	for _, line := range strings.Split(out, "\n") {
-		key, val, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-		k := strings.TrimSpace(strings.ToUpper(key))
-		if k != "SSID" && !strings.HasPrefix(k, "SSID ") {
-			continue
-		}
-		name := strings.TrimSpace(val)
-		if name == "" || seen[name] {
-			continue
-		}
-		seen[name] = true
-		ssids = append(ssids, name)
-	}
-	return ssids
-}
-
-// SignalPct parses `netsh wlan show interfaces` for current SSID signal %.
+// SignalPct returns the connected SSID and its signal quality. It is "", 0, nil when Wi-Fi is on but not
+// connected, and an error (ErrNoWiFi, ErrLocationDenied, ErrTimeout) when that cannot be known.
 func SignalPct() (ssid string, pct int, err error) {
-	out, e := exec.Command("netsh", "wlan", "show", "interfaces").CombinedOutput()
-	if e != nil && len(out) == 0 {
-		return "", 0, e
-	}
-	ssid, pct = ParseInterfaces(string(out))
-	return ssid, pct, nil
+	n, err := withWlan(callTimeout, current)
+	return n.ssid, n.pct, err
 }
 
-// ScanVisible runs `netsh wlan show networks` and returns visible SSIDs.
+func current(w wlan, as []adapter) (network, error) {
+	var firstErr error
+	for _, a := range as {
+		if !a.connected {
+			continue
+		}
+		n, err := w.current(a)
+		if err == nil && n.ssid != "" {
+			return n, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	return network{}, firstErr
+}
+
+// ScanVisible returns the SSIDs Windows currently knows about, strongest first. It answers from the cached
+// list and refreshes that in the background; use Visible to decide that a network is missing.
 func ScanVisible() ([]string, error) {
-	out, err := exec.Command("netsh", "wlan", "show", "networks").CombinedOutput()
-	if err != nil && len(out) == 0 {
-		return nil, err
+	nets, err := ScanVisibleDetailed()
+	names := make([]string, 0, len(nets))
+	for _, n := range nets {
+		names = append(names, n.SSID)
 	}
-	return ParseNetworks(string(out)), nil
+	return names, err
 }
 
-// ParseNetworksDetailed extracts deduplicated visible networks with strongest signal and band
-// from `netsh wlan show networks mode=bssid` output, sorted strongest-first.
-func ParseNetworksDetailed(out string) []VisibleNetwork {
-	var order []string
-	bySSID := make(map[string]VisibleNetwork)
-	curSSID := ""
-	curBand := ""
-
-	for _, line := range strings.Split(out, "\n") {
-		key, val, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-		k := strings.TrimSpace(strings.ToUpper(key))
-		v := strings.TrimSpace(val)
-
-		switch {
-		case k == "SSID" || strings.HasPrefix(k, "SSID "):
-			curSSID = v
-			curBand = ""
-			if curSSID != "" {
-				if _, exists := bySSID[curSSID]; !exists {
-					order = append(order, curSSID)
-					bySSID[curSSID] = VisibleNetwork{SSID: curSSID, SignalPct: 0, Dbm: -100}
-				}
-			}
-		case curSSID != "" && k == "SIGNAL":
-			numStr := strings.TrimSpace(strings.TrimSuffix(v, "%"))
-			if pct, err := strconv.Atoi(numStr); err == nil {
-				cur := bySSID[curSSID]
-				if pct > cur.SignalPct {
-					cur.SignalPct = pct
-					cur.Dbm = PctToDbm(pct)
-					if curBand != "" {
-						cur.Band = curBand
-					}
-					bySSID[curSSID] = cur
-				}
-			}
-		case curSSID != "" && k == "BAND":
-			curBand = v
-			cur := bySSID[curSSID]
-			if cur.Band == "" {
-				cur.Band = v
-				bySSID[curSSID] = cur
-			}
-		}
-	}
-
-	res := make([]VisibleNetwork, 0, len(order))
-	for _, s := range order {
-		res = append(res, bySSID[s])
-	}
-	sort.SliceStable(res, func(i, j int) bool {
-		return res[i].SignalPct > res[j].SignalPct
-	})
-	return res
-}
-
-// ScanVisibleDetailed runs `netsh wlan show networks mode=bssid` and returns visible networks with signal %.
+// ScanVisibleDetailed is ScanVisible with signal and band.
 func ScanVisibleDetailed() ([]VisibleNetwork, error) {
-	out, err := exec.Command("netsh", "wlan", "show", "networks", "mode=bssid").CombinedOutput()
-	if err != nil && len(out) == 0 {
-		return nil, err
-	}
-	return ParseNetworksDetailed(string(out)), nil
+	return withWlan(callTimeout, func(w wlan, as []adapter) ([]VisibleNetwork, error) {
+		requestScan(w, as)
+		return visible(w, as)
+	})
 }
 
-// ParseProfiles extracts deduplicated saved Wi-Fi profile names from
-// `netsh wlan show profiles` output.
-func ParseProfiles(out string) []string {
-	var names []string
-	seen := make(map[string]bool)
-	for _, line := range strings.Split(out, "\n") {
-		key, val, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-		if !strings.Contains(strings.ToLower(key), "profile") {
-			continue
-		}
-		name := strings.TrimSpace(val)
-		if name == "" || seen[name] {
-			continue
-		}
-		seen[name] = true
-		names = append(names, name)
+// Visible reports whether ssid is in range. A phone hotspot is often absent from the cached list, so before
+// saying no it asks for a fresh scan (at most every 30 s) and waits up to 4 s. On an error, notably
+// ErrLocationDenied, the answer is unknown rather than no.
+func Visible(ssid string) (bool, error) {
+	if nameKey(ssid) == "" {
+		return false, nil
 	}
-	return names
+	return withWlan(scanWait+callTimeout/3, func(w wlan, as []adapter) (bool, error) {
+		found, err := inRange(w, as, ssid)
+		if found || err != nil || !requestScan(w, as) {
+			return found, err
+		}
+		for end := time.Now().Add(scanWait); time.Now().Before(end); {
+			time.Sleep(scanPoll)
+			if found, err = inRange(w, as, ssid); found || err != nil {
+				break
+			}
+		}
+		return found, err
+	})
 }
 
-// ListAllWiFi merges the active SSID, all currently visible networks, and all saved
-// Windows Wi-Fi profiles into a single deduplicated list.
-func ListAllWiFi() []string {
-	var out []string
-	seen := make(map[string]bool)
-	add := func(name string) {
-		n := strings.TrimSpace(name)
-		if n == "" {
-			return
+// requestScan starts a scan unless one was started recently, and reports whether it did.
+func requestScan(w wlan, as []adapter) bool {
+	scanMu.Lock()
+	defer scanMu.Unlock()
+	if !lastScan.IsZero() && time.Since(lastScan) < scanEvery {
+		return false
+	}
+	lastScan = time.Now()
+	started := false
+	for _, a := range as {
+		if w.scan(a) == nil {
+			started = true
 		}
-		k := strings.ToLower(n)
-		if seen[k] {
-			return
+	}
+	return started
+}
+
+func inRange(w wlan, as []adapter, ssid string) (bool, error) {
+	nets, err := visible(w, as)
+	for _, n := range nets {
+		if SameSSID(n.SSID, ssid) {
+			return true, nil
 		}
-		seen[k] = true
+	}
+	return false, err
+}
+
+// visible merges all adapters, keeping the strongest entry per SSID. It fails only if every adapter does.
+func visible(w wlan, as []adapter) ([]VisibleNetwork, error) {
+	best := map[string]VisibleNetwork{}
+	var firstErr error
+	worked := false
+	for _, a := range as {
+		nets, err := w.networks(a)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		worked = true
+		bands := w.bands(a)
+		for _, n := range nets {
+			if n.ssid == "" {
+				continue
+			}
+			if old, seen := best[n.ssid]; !seen || n.pct > old.SignalPct {
+				best[n.ssid] = VisibleNetwork{SSID: n.ssid, SignalPct: n.pct, Dbm: PctToDbm(n.pct), Band: bands[n.ssid]}
+			}
+		}
+	}
+	if !worked {
+		return nil, firstErr
+	}
+	out := make([]VisibleNetwork, 0, len(best))
+	for _, n := range best {
 		out = append(out, n)
 	}
-	if ssid, _, err := SignalPct(); err == nil {
-		add(ssid)
-	}
-	if vis, err := ScanVisible(); err == nil {
-		for _, s := range vis {
-			add(s)
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].SignalPct != out[j].SignalPct {
+			return out[i].SignalPct > out[j].SignalPct
 		}
-	}
-	if b, err := exec.Command("netsh", "wlan", "show", "profiles").CombinedOutput(); err == nil || len(b) > 0 {
-		for _, p := range ParseProfiles(string(b)) {
-			add(p)
+		return out[i].SSID < out[j].SSID
+	})
+	return out, nil
+}
+
+// ListAllWiFi merges the connected SSID, visible networks and saved profiles into one deduplicated list.
+func ListAllWiFi() []string {
+	out, _ := withWlan(callTimeout, func(w wlan, as []adapter) ([]string, error) {
+		var out []string
+		seen := map[string]bool{}
+		add := func(name string) {
+			if k := nameKey(name); k != "" && !seen[k] {
+				seen[k] = true
+				out = append(out, strings.TrimSpace(name))
+			}
 		}
-	}
+		if n, err := current(w, as); err == nil {
+			add(n.ssid)
+		}
+		requestScan(w, as)
+		nets, _ := visible(w, as)
+		for _, n := range nets {
+			add(n.SSID)
+		}
+		for _, a := range as {
+			ps, _ := w.profiles(a)
+			for _, p := range ps {
+				if p.ssid != "" {
+					add(p.ssid)
+				} else {
+					add(p.name)
+				}
+			}
+		}
+		return out, nil
+	})
 	return out
 }
 
-// ContainsSSID reports whether target matches any SSID in ssids (case-insensitive, trimmed).
-func ContainsSSID(ssids []string, target string) bool {
-	t := strings.TrimSpace(target)
-	if t == "" {
-		return false
+// Connect asks Windows to join ssid with its saved profile, whatever that profile is called. It returns once
+// Windows accepts the request; the join itself finishes later.
+func Connect(ssid string) error {
+	if nameKey(ssid) == "" {
+		return errors.New("no Wi-Fi name given")
 	}
+	_, err := withWlan(callTimeout, func(w wlan, as []adapter) (struct{}, error) {
+		var listErr error
+		for _, a := range as {
+			ps, err := w.profiles(a)
+			if err != nil {
+				listErr = err
+				continue
+			}
+			if name, ok := pickProfile(ps, ssid); ok {
+				return struct{}{}, w.connect(a, name)
+			}
+		}
+		if listErr != nil {
+			return struct{}{}, listErr
+		}
+		return struct{}{}, fmt.Errorf("no saved Wi-Fi profile for %q: join it once by hand first", ssid)
+	})
+	return err
+}
+
+// pickProfile prefers the exact SSID, then a loosely matching SSID, then a profile named like it.
+func pickProfile(ps []profile, ssid string) (string, bool) {
+	tests := []func(profile) bool{
+		func(p profile) bool { return p.ssid == ssid },
+		func(p profile) bool { return SameSSID(p.ssid, ssid) },
+		func(p profile) bool { return p.ssid == "" && SameSSID(p.name, ssid) },
+	}
+	for _, match := range tests {
+		for _, p := range ps {
+			if match(p) {
+				return p.name, true
+			}
+		}
+	}
+	return "", false
+}
+
+// SameSSID compares two network names the way a person would: ignoring case, outer spaces, and the curly
+// apostrophe iPhones put in "Daniel’s iPhone". An empty name matches nothing.
+func SameSSID(a, b string) bool {
+	k := nameKey(a)
+	return k != "" && k == nameKey(b)
+}
+
+func nameKey(s string) string {
+	return strings.ToLower(strings.TrimSpace(nameNormalize.Replace(s)))
+}
+
+// ContainsSSID reports whether target matches any SSID in ssids, by SameSSID.
+func ContainsSSID(ssids []string, target string) bool {
 	for _, s := range ssids {
-		if strings.EqualFold(strings.TrimSpace(s), t) {
+		if SameSSID(s, target) {
 			return true
 		}
 	}
@@ -229,46 +315,4 @@ func PctToDbm(pct int) int {
 		return -100
 	}
 	return -50 - (100-pct)/2
-}
-
-// Alive dials 1.1.1.1:80 with timeout. Tiny, no download.
-func Alive(timeout time.Duration) bool {
-	_, ok := PingMS(timeout)
-	return ok
-}
-
-// PingMS dials 1.1.1.1:80 and returns round-trip connect latency in ms.
-func PingMS(timeout time.Duration) (int, bool) {
-	start := time.Now()
-	c, err := net.DialTimeout("tcp", "1.1.1.1:80", timeout)
-	if err != nil {
-		return 0, false
-	}
-	ms := int(time.Since(start).Milliseconds())
-	if ms < 1 {
-		ms = 1
-	}
-	c.Close()
-	return ms, true
-}
-
-// HoldPing sends an HTTP HEAD request to http://1.1.1.1 with timeout to keep
-// mobile hotspots alive past idle timeouts.
-func HoldPing(timeout time.Duration) bool {
-	client := &http.Client{Timeout: timeout}
-	req, err := http.NewRequest(http.MethodHead, "http://1.1.1.1", nil)
-	if err != nil {
-		return false
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return false
-	}
-	resp.Body.Close()
-	return true
-}
-
-// Connect asks Windows to join a saved profile.
-func Connect(ssid string) error {
-	return exec.Command("netsh", "wlan", "connect", "name="+ssid).Run()
 }

@@ -3,16 +3,22 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"sync"
 )
 
 type StatusSnapshot struct {
 	Mode        string
 	Battery     int
-	Charging    bool
+	Charging    bool // plugged in
 	BatteryLife string
-	Frozen      int
-	Hotspot     string
-	Why         string
+	// BatteryCritical is the percentage at which Coma no longer starts.
+	BatteryCritical int
+	Frozen          int
+	Hotspot         string // ok | weak | missing | off | unknown
+	Why             string
+	// Auto: closing the lid on battery enters Coma while an agent is running.
+	Auto         bool
+	AgentRunning bool
 }
 
 type ProcessGroup struct {
@@ -61,19 +67,20 @@ type PowerSnapshot struct {
 }
 
 type VitalsSnapshot struct {
-	Insight       string
-	Protected     []ProcessGroup
-	Frozen        []ProcessGroup
-	Throttled     []ProcessGroup
-	ZombiesReaped int
-	Net           NetSnapshot
-	Power         PowerSnapshot
+	Insight   string
+	InComa    bool // Frozen is frozen now. Otherwise it is what Coma would freeze.
+	Protected []ProcessGroup
+	Frozen    []ProcessGroup
+	Throttled []ProcessGroup
+	Net       NetSnapshot
+	Power     PowerSnapshot
 }
 
 type PromptItem struct {
 	Agent     string
 	Path      string
 	Installed bool
+	Outdated  bool // installed, but by an older version
 	Err       string
 	FixPrompt string
 }
@@ -87,17 +94,21 @@ type Options struct {
 	DemoMode string
 }
 
+// Backend methods run off the UI goroutine, so they may be slow but must be safe to call concurrently.
 type Backend interface {
 	Status() StatusSnapshot
 	InspectVitals(dryRun bool) VitalsSnapshot
 	Enter(offline bool) error
 	Thaw() error
+	AutoEnabled() bool
+	SetAuto(on bool) error
 	LoadSetupConfig() (SetupConfig, bool)
 	SaveSetupConfig(cfg SetupConfig) error
 	ListWifiProfiles() []string
 	TestDiscordBuzz(webhook string) error
 	ListPrompts() []PromptItem
 	InstallPrompt(agent string) (PromptItem, error)
+	// InstallAllPrompts returns only the agents it tried, not those it skipped as unused.
 	InstallAllPrompts() ([]PromptItem, error)
 	UninstallPrompt(agent string) (PromptItem, error)
 	CopyToClipboard(text string) error
@@ -121,19 +132,28 @@ func MaskWebhook(raw string) string {
 
 // DemoBackend is a zero-mutation in-memory backend for --demo and visual smoke testing.
 type DemoBackend struct {
+	mu       sync.Mutex
 	mode     string
+	auto     bool
+	noAgent  bool
 	cfg      SetupConfig
 	hasCfg   bool
 	prompts  []PromptItem
 	lastClip string
 }
 
+// NewDemoBackend starts in the given mode. "auto" is normal mode with Auto already on.
 func NewDemoBackend(initialMode string) *DemoBackend {
-	if initialMode == "" {
+	auto := initialMode == "auto"
+	switch initialMode {
+	case "":
 		initialMode = "coma"
+	case "auto":
+		initialMode = "normal"
 	}
 	return &DemoBackend{
 		mode: initialMode,
+		auto: auto,
 		cfg: SetupConfig{
 			HotspotName:    "Pixel_HS",
 			DiscordWebhook: "https://discord.com/api/webhooks/demo/secret",
@@ -151,6 +171,19 @@ func NewDemoBackend(initialMode string) *DemoBackend {
 }
 
 func (d *DemoBackend) Status() StatusSnapshot {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	st := d.modeStatus()
+	st.BatteryCritical = 10
+	st.Auto = d.auto
+	st.AgentRunning = !d.noAgent
+	if d.cfg.HotspotName == "" {
+		st.Hotspot = "off"
+	}
+	return st
+}
+
+func (d *DemoBackend) modeStatus() StatusSnapshot {
 	switch d.mode {
 	case "deep-coma":
 		return StatusSnapshot{Mode: "deep-coma", Battery: 16, BatteryLife: "52m", Frozen: 14, Hotspot: "weak", Why: "deep-coma: light browser only, close in 60s or reaped"}
@@ -164,6 +197,8 @@ func (d *DemoBackend) Status() StatusSnapshot {
 }
 
 func (d *DemoBackend) InspectVitals(dryRun bool) VitalsSnapshot {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	insight := "14 Bloat asleep · hold-ping in 42s"
 	cpuCap := 25
 	cpuLoad := 14
@@ -174,11 +209,16 @@ func (d *DemoBackend) InspectVitals(dryRun bool) VitalsSnapshot {
 	designWh := 54.0
 	health := 89
 	remText := "5h 05m"
-	if dryRun {
-		insight = "Dry-run preview · 0 processes touched"
+	uptime := "2h 14m"
+	if dryRun || d.mode == "normal" {
+		insight = "14 Bloat would freeze"
+		if dryRun {
+			insight = "Dry-run preview · 0 processes touched"
+		}
+		uptime = ""
 		cpuCap = 100
 		cpuLoad = 28
-		plan = "Balanced (preview)"
+		plan = "Balanced"
 		rateW = -12.4
 		remWh = 40.3
 		remText = "4h 18m"
@@ -199,6 +239,7 @@ func (d *DemoBackend) InspectVitals(dryRun bool) VitalsSnapshot {
 	}
 	return VitalsSnapshot{
 		Insight: insight,
+		InComa:  !dryRun && d.mode != "normal",
 		Protected: []ProcessGroup{
 			{Name: "wt.exe", Count: 1, Role: "terminal"},
 			{Name: "claude.exe", Count: 1, Role: "agent"},
@@ -213,7 +254,6 @@ func (d *DemoBackend) InspectVitals(dryRun bool) VitalsSnapshot {
 			{Name: "Discord.exe", Count: 1, Role: "EcoQoS"},
 			{Name: "Spotify.exe", Count: 1, Role: "EcoQoS"},
 		},
-		ZombiesReaped: 1,
 		Net: NetSnapshot{
 			SSID:          d.cfg.HotspotName,
 			SignalPct:     84,
@@ -234,7 +274,7 @@ func (d *DemoBackend) InspectVitals(dryRun bool) VitalsSnapshot {
 			PlanName:      plan,
 			CPUCap:        cpuCap,
 			CPULoadPct:    cpuLoad,
-			Uptime:        "2h 14m",
+			Uptime:        uptime,
 			RateWatts:     rateW,
 			Charging:      false,
 			RemainingWh:   remWh,
@@ -249,23 +289,46 @@ func (d *DemoBackend) InspectVitals(dryRun bool) VitalsSnapshot {
 	}
 }
 
+func (d *DemoBackend) setMode(mode string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.mode = mode
+}
+
 func (d *DemoBackend) Enter(offline bool) error {
-	d.mode = "coma"
+	d.setMode("coma")
 	return nil
 }
 
 func (d *DemoBackend) Thaw() error {
-	d.mode = "normal"
+	d.setMode("normal")
+	return nil
+}
+
+func (d *DemoBackend) AutoEnabled() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.auto
+}
+
+func (d *DemoBackend) SetAuto(on bool) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.auto = on
 	return nil
 }
 
 func (d *DemoBackend) LoadSetupConfig() (SetupConfig, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	return d.cfg, d.hasCfg
 }
 
 func (d *DemoBackend) SaveSetupConfig(cfg SetupConfig) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	d.cfg = cfg
-	d.hasCfg = strings.TrimSpace(cfg.HotspotName) != ""
+	d.hasCfg = true
 	return nil
 }
 
@@ -290,15 +353,20 @@ func (d *DemoBackend) TestDiscordBuzz(webhook string) error {
 }
 
 func (d *DemoBackend) ListPrompts() []PromptItem {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	out := make([]PromptItem, len(d.prompts))
 	copy(out, d.prompts)
 	return out
 }
 
 func (d *DemoBackend) InstallPrompt(agent string) (PromptItem, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	for i := range d.prompts {
 		if d.prompts[i].Agent == agent {
 			d.prompts[i].Installed = true
+			d.prompts[i].Outdated = false
 			d.prompts[i].Err = ""
 			d.prompts[i].FixPrompt = ""
 			return d.prompts[i], nil
@@ -308,14 +376,19 @@ func (d *DemoBackend) InstallPrompt(agent string) (PromptItem, error) {
 }
 
 func (d *DemoBackend) InstallAllPrompts() ([]PromptItem, error) {
+	d.mu.Lock()
 	for i := range d.prompts {
 		d.prompts[i].Installed = true
+		d.prompts[i].Outdated = false
 		d.prompts[i].Err = ""
 	}
+	d.mu.Unlock()
 	return d.ListPrompts(), nil
 }
 
 func (d *DemoBackend) UninstallPrompt(agent string) (PromptItem, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	for i := range d.prompts {
 		if d.prompts[i].Agent == agent {
 			d.prompts[i].Installed = false
@@ -326,6 +399,8 @@ func (d *DemoBackend) UninstallPrompt(agent string) (PromptItem, error) {
 }
 
 func (d *DemoBackend) CopyToClipboard(text string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	d.lastClip = text
 	return nil
 }

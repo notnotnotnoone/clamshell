@@ -64,6 +64,36 @@ func TestProtectedRootsAndChildrenFrom(t *testing.T) {
 	}
 }
 
+func TestProtectedRootsProtectsAgentRuntimeDescendants(t *testing.T) {
+	// coma is launched from its own cmd sibling to Antigravity's app window.
+	// Antigravity's helpers (language server, MCP servers) must be protected
+	// descendants too, otherwise freezing them breaks the live agent.
+	procs := []Info{
+		{PID: 100, Name: "explorer.exe", PPID: 4},
+		{PID: 200, Name: "cmd.exe", PPID: 100},
+		{PID: 300, Name: "coma.exe", PPID: 200},
+		{PID: 400, Name: "Antigravity.exe", PPID: 100},
+		{PID: 401, Name: "language_server.exe", PPID: 400},
+		{PID: 402, Name: "node.exe", PPID: 401},
+		{PID: 403, Name: "python.exe", PPID: 401},
+		{PID: 500, Name: "Discord.exe", PPID: 100},
+	}
+	_, childRoots := ProtectedRoots(procs, 300)
+	kids := ChildrenFrom(procs, childRoots)
+
+	for _, pid := range []int{401, 402, 403} {
+		if !kids[pid] {
+			t.Errorf("expected agent descendant PID %d to be protected", pid)
+		}
+	}
+	if kids[400] {
+		t.Error("agent runtime itself should be skipped by name, not marked IsChild")
+	}
+	if kids[500] {
+		t.Error("unrelated sibling app (Discord) must not be protected")
+	}
+}
+
 func TestProtectedRootsStopsBeforeAllOSHosts(t *testing.T) {
 	hosts := []string{
 		"explorer.exe", "wininit.exe", "services.exe", "svchost.exe",
@@ -116,5 +146,20 @@ func TestAncestorsAndChildrenFromEdgeCases(t *testing.T) {
 	// Empty roots returns empty children.
 	if got := ChildrenFrom(cyclic, nil); len(got) != 0 {
 		t.Fatalf("expected empty children for nil roots, got %v", got)
+	}
+}
+
+func TestReusedParentPIDIsNotAParent(t *testing.T) {
+	procs := []Info{
+		{PID: 10, Name: "claude.exe", Created: 500},
+		{PID: 20, PPID: 10, Name: "old.exe", Created: 100},
+		{PID: 30, PPID: 10, Name: "new.exe", Created: 600},
+	}
+	kids := ChildrenFrom(procs, map[int]bool{10: true})
+	if kids[20] || !kids[30] {
+		t.Fatalf("only the younger process is a child: %v", kids)
+	}
+	if anc := AncestorsFrom(procs, 20); anc[10] {
+		t.Fatalf("a younger process cannot be an ancestor: %v", anc)
 	}
 }

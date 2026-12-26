@@ -1,93 +1,81 @@
 package tui
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-func TestWizardCompletesAndSavesConfig(t *testing.T) {
-	b := NewDemoBackend("normal")
-	b.cfg = SetupConfig{}
-	b.hasCfg = false
+func typeText(m tea.Model, s string) tea.Model {
+	for _, r := range s {
+		m = press(m, string(r))
+	}
+	return m
+}
 
-	w := NewWizardModel(b)
-	// Step 1: type hotspot name and press Enter.
-	for _, r := range "MyPhone_HS" {
-		w, _, _ = w.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
-	}
-	w, _, done := w.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if done {
-		t.Fatal("should not finish on step 1")
-	}
-	if !strings.Contains(w.View(ThemeForMode("normal")), "2/3") {
-		t.Fatalf("expected step 2/3 after step 1, got:\n%s", w.View(ThemeForMode("normal")))
-	}
-
-	// Step 2: type webhook, send test buzz with Ctrl+B, then Enter to step 3.
-	for _, r := range "https://discord.com/api/webhooks/1/tok" {
-		w, _, _ = w.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
-	}
-	w, _, _ = w.Update(tea.KeyMsg{Type: tea.KeyCtrlB})
-	if !strings.Contains(w.View(ThemeForMode("normal")), "buzz sent") {
-		t.Fatalf("expected buzz sent feedback, got:\n%s", w.View(ThemeForMode("normal")))
-	}
-	w, _, _ = w.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if !strings.Contains(w.View(ThemeForMode("normal")), "3/3") {
-		t.Fatalf("expected step 3/3, got:\n%s", w.View(ThemeForMode("normal")))
-	}
-
-	// Step 3: press 's' to skip prompts, save, and finish.
-	_, _, done = w.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
-	if !done {
-		t.Fatal("expected wizard finished on step 3 's' skip")
-	}
-	saved, ok := b.LoadSetupConfig()
-	if !ok || saved.HotspotName != "MyPhone_HS" {
-		t.Fatalf("expected saved hotspot MyPhone_HS, got %+v ok=%v", saved, ok)
+func TestWizardSavesConfig(t *testing.T) {
+	f := newFake("normal")
+	f.cfg = SetupConfig{}
+	m := press(open(t, f, 100, 40), "s")
+	wantText(t, m, "1/3", "OPTIONAL", "Campus-WiFi")
+	m = press(typeText(m, "MyPhone_HS"), "enter")
+	wantText(t, m, "2/3")
+	m = typeText(m, "https://discord.com/api/webhooks/1/tok")
+	m, buzz := m.Update(tea.KeyMsg{Type: tea.KeyCtrlB})
+	wantText(t, m, "Sending…")
+	m = settle(m, buzz)
+	wantText(t, m, "buzz sent")
+	m = press(m, "enter")
+	wantText(t, m, "3/3", "claude")
+	m = press(m, "S")
+	wantText(t, m, "turn on Auto")
+	if cfg, _ := f.LoadSetupConfig(); cfg.HotspotName != "MyPhone_HS" || !strings.HasSuffix(cfg.DiscordWebhook, "/tok") {
+		t.Fatalf("saved %+v", cfg)
 	}
 }
 
-func TestWizardValidationAndNavigation(t *testing.T) {
-	b := NewDemoBackend("normal")
-	b.cfg = SetupConfig{}
-	b.hasCfg = false
+func TestWizardStepsCanAllBeSkipped(t *testing.T) {
+	f := newFake("normal")
+	f.cfg = SetupConfig{}
+	m := open(t, f, 100, 40)
+	for _, k := range []string{"s", "enter", "enter", "s"} {
+		m = press(m, k)
+	}
+	wantText(t, m, "turn on Auto")
+	if f.Status().Hotspot != "off" {
+		t.Fatal("an empty hotspot is valid and means off")
+	}
+}
 
-	w := NewWizardModel(b)
+func TestWizardNavigation(t *testing.T) {
+	f := newFake("normal")
+	m := press(open(t, f, 100, 40), "s")
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	wantText(t, m, "› Campus-WiFi")
+	m = press(press(press(m, "enter"), "enter"), "esc")
+	wantText(t, m, "2/3")
+	m = press(m, "esc")
+	wantText(t, m, "1/3")
+	m = press(m, "esc")
+	wantText(t, m, "turn on Auto")
+	if cfg, _ := f.LoadSetupConfig(); cfg.HotspotName != "Pixel_HS" {
+		t.Fatalf("esc must not save, got %+v", cfg)
+	}
+}
 
-	// Empty hotspot name should show validation error and stay on step 1/3.
-	w, _, done := w.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if done {
-		t.Fatal("should not finish on empty hotspot enter")
-	}
-	v := w.View(ThemeForMode("normal"))
-	if !strings.Contains(v, "hotspot name is required") || !strings.Contains(v, "1/3") {
-		t.Fatalf("expected validation error on step 1/3, got:\n%s", v)
-	}
+type brokenBuzz struct{ *DemoBackend }
 
-	// Up/Down cycles through detected Wi-Fi profiles.
-	w, _, _ = w.Update(tea.KeyMsg{Type: tea.KeyDown})
-	w, _, _ = w.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if !strings.Contains(w.View(ThemeForMode("normal")), "2/3") {
-		t.Fatalf("expected step 2/3 after picking wifi profile, got:\n%s", w.View(ThemeForMode("normal")))
-	}
+func (brokenBuzz) TestDiscordBuzz(hook string) error { return errors.New("rejected " + hook) }
 
-	// Esc on step 2 goes back to step 1.
-	w, _, done = w.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if done {
-		t.Fatal("esc on step 2 should go back, not finish")
-	}
-	if !strings.Contains(w.View(ThemeForMode("normal")), "1/3") {
-		t.Fatalf("expected step 1/3 after esc on step 2, got:\n%s", w.View(ThemeForMode("normal")))
-	}
-
-	// Esc on step 1 cancels without saving.
-	_, _, done = w.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if !done {
-		t.Fatal("expected esc on step 1 to cancel/finish")
-	}
-	if _, ok := b.LoadSetupConfig(); ok {
-		t.Fatal("expected cancelled wizard not to save config")
+func TestWizardHidesTheWebhookInErrors(t *testing.T) {
+	m := press(press(open(t, brokenBuzz{NewDemoBackend("normal")}, 100, 40), "s"), "enter")
+	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlB})
+	m = settle(m, cmd)
+	wantText(t, m, "Not sent")
+	if strings.Contains(text(m), "secret") {
+		t.Fatalf("webhook secret shown:\n%s", text(m))
 	}
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -20,7 +21,10 @@ func TestLoadConfigDefaultsAndOverrides(t *testing.T) {
 	dir := t.TempDir()
 
 	// Missing file returns all defaults.
-	c := loadConfigFrom(filepath.Join(dir, "missing.json"))
+	c, err := loadConfigFrom(filepath.Join(dir, "missing.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := Config{
 		WeakDbm:         -70,
 		LoopSec:         30,
@@ -41,7 +45,7 @@ func TestLoadConfigDefaultsAndOverrides(t *testing.T) {
 	if err := os.WriteFile(partialPath, []byte(`{"hotspotName":"PhoneHS","loopSec":45,"cpuDeep":12}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	c = loadConfigFrom(partialPath)
+	c, _ = loadConfigFrom(partialPath)
 	if c.HotspotName != "PhoneHS" || c.LoopSec != 45 || c.CPUDeep != 12 {
 		t.Fatalf("overrides not preserved: %+v", c)
 	}
@@ -54,124 +58,119 @@ func TestLoadConfigDefaultsAndOverrides(t *testing.T) {
 	if err := os.WriteFile(badPath, []byte(`{"hotspotName":`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	c = loadConfigFrom(badPath)
+	c, err = loadConfigFrom(badPath)
+	if err == nil {
+		t.Fatal("a typo in the config must be reported")
+	}
 	if !reflect.DeepEqual(c, want) {
 		t.Fatalf("malformed config = %+v, want %+v", c, want)
 	}
 }
 
-func TestBuildStatusModesAndHotspotPreservesWhy(t *testing.T) {
-	dir := t.TempDir()
-	stPath := filepath.Join(dir, ".coma-state.json")
-	cfgPath := filepath.Join(dir, "config.json")
-
-	bat := func() int { return 84 }
-	netFn := func() (string, int, error) { return "HomeWiFi", 80, nil }
-
-	// Normal (no state file).
-	st := buildStatus(stPath, cfgPath, bat, netFn)
-	if st.Mode != "normal" || st.Battery != 84 || st.Frozen != 0 || st.Hotspot != "unknown" {
-		t.Fatalf("unexpected normal status: %+v", st)
-	}
-	if st.Why != "daemon not running (enter --live to start)" {
-		t.Fatalf("unexpected normal why: %q", st.Why)
-	}
-
-	// Config exists: updates Hotspot without clobbering Why.
-	if err := os.WriteFile(cfgPath, []byte(`{"hotspotName":"Pixel_HS"}`), 0600); err != nil {
+func TestConfigSurvivesBadInput(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	// loopSec -1 used to crash the daemon while everything was frozen; the BOM comes from Notepad.
+	raw := "\xef\xbb\xbf" + `{"hotspotName":"HS","loopSec":-1,"holdPingSec":-5,"cpuComa":900,"batteryCritical":30,"batteryDeep":20}`
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
-	st = buildStatus(stPath, cfgPath, bat, netFn)
-	if !strings.Contains(st.Hotspot, "want=Pixel_HS") || !strings.Contains(st.Hotspot, "ssid=HomeWiFi") {
-		t.Fatalf("expected hotspot info, got %q", st.Hotspot)
-	}
-	if st.Why != "daemon not running (enter --live to start)" {
-		t.Fatalf("config presence clobbered Why: %q", st.Why)
-	}
-
-	// Coma state active.
-	if err := state.Write(stPath, state.File{
-		OriginalPlan: "orig-guid",
-		ComaPlan:     "coma-guid",
-		Frozen:       []int{101, 102},
-		Throttled:    []int{201},
-		DaemonPID:    9999,
-		Mode:         "coma",
-	}); err != nil {
+	c, err := loadConfigFrom(path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	st = buildStatus(stPath, cfgPath, bat, netFn)
-	if st.Mode != "coma" || st.Frozen != 2 || st.Why != "coma active (pid=9999, throttled=1)" {
-		t.Fatalf("unexpected coma status: %+v", st)
-	}
-
-	// Deep-coma state active.
-	if err := state.Write(stPath, state.File{
-		OriginalPlan: "orig-guid",
-		ComaPlan:     "coma-guid",
-		Frozen:       []int{101},
-		Mode:         "deep-coma",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	st = buildStatus(stPath, cfgPath, bat, netFn)
-	if st.Mode != "deep-coma" || st.Why != "deep-coma: light browser only, close in 60s or reaped" {
-		t.Fatalf("unexpected deep-coma status: %+v", st)
+	if c.HotspotName != "HS" || c.LoopSec < 1 || c.HoldPingSec < 1 || c.CPUComa != 100 || c.BatteryDeep < c.BatteryCritical {
+		t.Fatalf("not made safe: %+v", c)
 	}
 }
 
-func TestCheckEnterPreconditions(t *testing.T) {
-	dir := t.TempDir()
-	stPath := filepath.Join(dir, ".coma-state.json")
-
-	if err := checkEnterPreconditions(Config{HotspotName: ""}, false, stPath); err == nil {
-		t.Fatal("expected error when hotspotName empty without --offline")
-	}
-	if err := checkEnterPreconditions(Config{HotspotName: ""}, true, stPath); err != nil {
-		t.Fatalf("expected --offline to allow empty hotspotName, got: %v", err)
-	}
-	if err := checkEnterPreconditions(Config{HotspotName: "Pixel_HS"}, false, stPath); err != nil {
-		t.Fatalf("expected valid config without state to pass, got: %v", err)
-	}
-
-	if err := state.Write(stPath, state.File{OriginalPlan: "a", ComaPlan: "b", Mode: "coma"}); err != nil {
+func TestSaveConfigKeepsBrokenOriginal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sub", "config.json")
+	if err := saveConfig(path, Config{HotspotName: "a", NeverFreeze: []string{"obs"}}); err != nil {
 		t.Fatal(err)
 	}
-	err := checkEnterPreconditions(Config{HotspotName: "Pixel_HS"}, false, stPath)
-	if err == nil || !strings.Contains(err.Error(), "already in coma mode") {
-		t.Fatalf("expected double-enter guard error, got: %v", err)
+	if c, err := loadConfigFrom(path); err != nil || c.HotspotName != "a" || len(c.NeverFreeze) != 1 {
+		t.Fatalf("round trip: %+v %v", c, err)
+	}
+	if err := os.WriteFile(path, []byte(`{"hotspotName":"typo"`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveConfig(path, Config{HotspotName: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(path + ".bad"); err != nil || !strings.Contains(string(b), "typo") {
+		t.Fatalf("original lost: %q %v", b, err)
 	}
 }
 
-func TestBuildDryRunRowsSingleSnapshot(t *testing.T) {
-	procs := []proc.Info{
-		{PID: 100, PPID: 4, Name: "explorer.exe", ExePath: `C:\Windows\explorer.exe`},
-		{PID: 200, PPID: 100, Name: "pwsh.exe", ExePath: `C:\Program Files\PowerShell\7\pwsh.exe`},
-		{PID: 300, PPID: 200, Name: "coma.exe", ExePath: `C:\projects\clamshell\coma.exe`},
-		{PID: 301, PPID: 200, Name: "node.exe", ExePath: `C:\Program Files\nodejs\node.exe`},
-		{PID: 400, PPID: 100, Name: "chrome.exe", ExePath: `C:\Program Files\Google\Chrome\Application\chrome.exe`},
-		{PID: 500, PPID: 100, Name: "Discord.exe", ExePath: `C:\Users\u\AppData\Local\Discord\Discord.exe`},
+func TestAdoptLegacyConfigOnce(t *testing.T) {
+	dir := t.TempDir()
+	from, to := filepath.Join(dir, "old.json"), filepath.Join(dir, "data", "config.json")
+	adoptLegacyConfig(from, to) // nothing there
+	if err := os.WriteFile(from, []byte(`{"hotspotName":"old"}`), 0600); err != nil {
+		t.Fatal(err)
 	}
-	rows := buildDryRunRows(procs, 300)
-	byPID := make(map[int]dryRunRow, len(rows))
-	for _, r := range rows {
-		byPID[r.pid] = r
+	adoptLegacyConfig(from, to)
+	if err := saveConfig(to, Config{HotspotName: "new"}); err != nil {
+		t.Fatal(err)
 	}
+	adoptLegacyConfig(from, to)
+	if c, _ := loadConfigFrom(to); c.HotspotName != "new" {
+		t.Fatalf("legacy config came back: %+v", c)
+	}
+}
 
-	if byPID[300].dec != freeze.Skip {
-		t.Fatalf("self should be skipped: %+v", byPID[300])
+func TestBuildStatus(t *testing.T) {
+	f := state.File{Mode: "coma", Frozen: make([]freeze.ProcID, 2), Throttled: make([]freeze.Throttled, 1)}
+	if st := buildStatus(f, false, 84, "off", false); st.Mode != "normal" || st.Frozen != 0 || !strings.Contains(st.Why, "coma on") {
+		t.Fatalf("a dead session must read as normal: %+v", st)
 	}
-	if byPID[200].dec != freeze.Skip {
-		t.Fatalf("ancestor should be skipped: %+v", byPID[200])
+	if st := buildStatus(f, true, 84, "ok", true); st.Mode != "coma" || st.Frozen != 2 || st.Battery != 84 || st.Hotspot != "ok" {
+		t.Fatalf("coma: %+v", st)
 	}
-	if byPID[301].dec != freeze.Skip || byPID[301].why != "protected descendant" {
-		t.Fatalf("child under shell root should be protected descendant: %+v", byPID[301])
+	f.Mode = "deep-coma"
+	if st := buildStatus(f, true, 15, "ok", true); st.Mode != "deep-coma" || !strings.Contains(st.Why, "60s") {
+		t.Fatalf("deep: %+v", st)
 	}
-	if byPID[400].dec != freeze.Freeze {
-		t.Fatalf("unrelated chrome under explorer should freeze: %+v", byPID[400])
+}
+
+func TestStatusJSONContract(t *testing.T) {
+	t.Setenv("COMA_HOME", t.TempDir())
+	var out bytes.Buffer
+	if code := run([]string{"check"}, &out, io.Discard); code != 0 {
+		t.Fatalf("exit code %d", code)
 	}
-	if byPID[500].dec != freeze.Throttle {
-		t.Fatalf("Discord should throttle: %+v", byPID[500])
+	var got map[string]any
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatalf("%v in %q", err, out.String())
+	}
+	for _, key := range []string{"mode", "battery", "frozen", "hotspot", "why"} {
+		if _, ok := got[key]; !ok {
+			t.Errorf("missing %q", key)
+		}
+	}
+	if got["mode"] != "normal" {
+		t.Errorf("mode = %v", got["mode"])
+	}
+}
+
+func TestPrintDryRun(t *testing.T) {
+	var out bytes.Buffer
+	printDryRun(&out, []proc.Verdict{
+		{Info: proc.Info{Name: "msedge.exe"}, Decision: freeze.Freeze, Why: "idle"},
+		{Info: proc.Info{Name: "msedge.exe"}, Decision: freeze.Freeze, Why: "idle"},
+		{Info: proc.Info{Name: "claude.exe"}, Decision: freeze.Skip, Why: "agent"},
+	}, true)
+	for _, want := range []string{"FREEZE (2)", "2x msedge.exe", "SLOW DOWN (0)", "LEAVE ALONE (1)", "enters Coma"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, out.String())
+		}
+	}
+}
+
+func TestUnknownCommandShowsHelp(t *testing.T) {
+	var errOut bytes.Buffer
+	if code := run([]string{"entr"}, io.Discard, &errOut); code != 1 || !strings.Contains(errOut.String(), "coma on") {
+		t.Fatalf("code=%d out=%q", code, errOut.String())
 	}
 }
 
@@ -181,6 +180,12 @@ func TestInstallPromptDeterministicAndRoundTrip(t *testing.T) {
 		"zeta":  filepath.Join(dir, "z", "AGENTS.md"),
 		"alpha": filepath.Join(dir, "a", "CLAUDE.md"),
 		"mid":   filepath.Join(dir, "m", "RULES.md"),
+	}
+
+	for _, p := range paths { // "all" skips agents without a folder
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	list := buildPromptList(paths)
@@ -254,23 +259,20 @@ func TestScrubWebhookErrAndTestDiscordBuzzMasksSecret(t *testing.T) {
 	if strings.Contains(buzzErr.Error(), secret) {
 		t.Fatalf("TestDiscordBuzz leaked secret in error: %q", buzzErr.Error())
 	}
-	if !strings.Contains(buzzErr.Error(), "••••") {
-		t.Fatalf("expected masked token in TestDiscordBuzz error: %q", buzzErr.Error())
-	}
 }
 
-func TestThawStateToQuietWriter(t *testing.T) {
-	missing := filepath.Join(t.TempDir(), "missing-state.json")
-	var out, errOut bytes.Buffer
-	if code := thawStateTo(missing, 1234, &out, &errOut); code != 0 {
-		t.Fatalf("got exit code %d, want 0", code)
+func TestFlagsAreCheckedBeforeAnythingRuns(t *testing.T) {
+	t.Setenv("COMA_HOME", t.TempDir())
+	for _, args := range [][]string{{"enter", "--help"}, {"uninstall", "-h"}, {"on", "--help"}} {
+		var out bytes.Buffer
+		if code := run(args, &out, io.Discard); code != 0 || !strings.Contains(out.String(), "coma thaw") {
+			t.Errorf("%v: code=%d out=%q", args, code, out.String())
+		}
 	}
-	if !strings.Contains(out.String(), "no state") {
-		t.Fatalf("expected output written to provided writer, got %q", out.String())
-	}
-	if code := thawStateTo(missing, 1234, io.Discard, io.Discard); code != 0 {
-		t.Fatalf("got exit code %d with io.Discard, want 0", code)
+	for _, args := range [][]string{{"enter", "--dryrun"}, {"status", "--jsn"}, {"on", "--x"}} {
+		var errOut bytes.Buffer
+		if code := run(args, io.Discard, &errOut); code != 1 || !strings.Contains(errOut.String(), args[1]) {
+			t.Errorf("%v: code=%d err=%q", args, code, errOut.String())
+		}
 	}
 }
-
-

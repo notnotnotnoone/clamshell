@@ -9,5 +9,7 @@
   "batteryDeep": 20,
   "batteryCritical": 10,
   "cpuComa": 25,
-  "cpuDeep": 15
+  "cpuDeep": 15,
+  "neverFreeze": [],
+  "alwaysFreeze": []
 }

@@ -2,89 +2,66 @@ package freeze
 
 import "strings"
 
-// Decision is what Coma does with one PID.
+// Decision is what Coma does with one process. proc.Classify makes it.
 type Decision string
 
 const (
 	Freeze   Decision = "freeze"
-	Throttle Decision = "throttle" // EcoQoS only, no suspend
+	Throttle Decision = "throttle" // slowed down, never suspended
 	Skip     Decision = "skip"
 )
 
-// Proc is minimal process info for eligibility. Pure logic, no syscalls.
-type Proc struct {
-	PID           int
-	Name          string
-	ExePath       string
-	OwnedBySystem bool
-	IsSelf        bool
-	IsAncestor    bool // terminal/shell/agent lineage
-	IsChild       bool // spawned by agent (Protected descendant)
-}
-
-var neverFreezeNames = map[string]bool{
-	"dwm": true, "sihost": true, "csrss": true, "services": true,
-	"lsass": true, "wininit": true, "svchost": true, "smss": true,
-	"winlogon": true, "fontdrvhost": true, "system": true,
-	"secure system": true, "registry": true, "memory compression": true,
-	"lsaiso": true, "ngciso": true, "audiodg": true,
-	"openconsole": true, "windowsterminal": true,
-	"conhost": true, "cmd": true, "powershell": true, "pwsh": true,
-	"wmiprvse": true, "dllhost": true, "taskhostw": true,
-	"ctfmon": true, "spoolsv": true,
-}
-
-// Agent runtimes are never frozen even as siblings: killing another
-// session's agent would be hostile in multi-agent 24/7 use.
+// agentNames are coding agents, the editors and desktop apps that host them, and their
+// companion processes. None of them may ever be frozen, even when another session owns them.
 var agentNames = map[string]bool{
-	"coma": true, "opencode": true, "opencode-pty": true, "claude": true,
-	"code": true, "cursor": true, "windsurf": true, "t3 code (beta)": true,
-	"t3 code": true, "t3-code": true, "antigravity": true, "openclaw": true,
-	"gemini": true, "grok": true, "aider": true, "cline": true, "roo": true,
-	"copilot": true, "continue": true, "studiomcp": true,
-	"t3-resource-monitor": true, "sm-agent": true, "telemetry_agent": true,
+	"coma": true, "clamshell": true,
+
+	"claude": true, "claude-code": true, "codex": true, "opencode": true, "opencode-cli": true,
+	"gemini": true, "gemini-cli": true, "aider": true, "goose": true, "goosed": true, "amp": true,
+	"droid": true, "crush": true, "copilot": true, "cursor-agent": true, "kiro-cli": true,
+	"kiro-cli-chat": true, "grok": true, "qwen": true, "cline": true, "roo": true, "continue": true,
+	"auggie": true, "kilo": true, "kilocode": true, "openhands": true, "openclaw": true,
+	"agy": true, "vibe": true, "vibe-acp": true,
+
+	"antigravity": true, "cursor": true, "windsurf": true, "trae": true, "kiro": true, "zed": true,
+	"code": true, "code - insiders": true, "vscodium": true, "t3code": true, "t3-code": true,
+	"chatgpt": true,
+
+	"opencode-pty": true, "studiomcp": true, "t3-resource-monitor": true, "sm-agent": true,
+	"telemetry_agent": true, "copilot-language-server": true,
 }
 
-// IsAgent reports whether name matches a known coding-agent or companion runtime.
+// agentFamilies cover builds that carry a channel in the name, such as "T3 Code (Nightly)".
+var agentFamilies = []string{"t3 code", "opencode ", "antigravity ", "windsurf ", "cursor ", "trae ", "zed ", "codex ", "goose "}
+
+// browserNames are web browsers. A frozen one breaks the next link anybody opens: the second
+// instance finds the first not answering and kills it.
+var browserNames = map[string]bool{
+	"chrome": true, "chromium": true, "msedge": true, "firefox": true, "brave": true, "opera": true,
+	"vivaldi": true, "arc": true, "zen": true, "librewolf": true, "waterfox": true, "floorp": true,
+	"thorium": true, "palemoon": true, "mullvadbrowser": true, "duckduckgo": true, "comet": true,
+	"dia": true, "helium": true, "whale": true, "browser": true, "maxthon": true, "iexplore": true,
+	"headless_shell": true, "chrome-headless-shell": true,
+}
+
+// IsBrowser reports whether name is a web browser. The web views inside other apps are not.
+func IsBrowser(name string) bool { return browserNames[NormName(name)] }
+
+// NormName lower-cases an exe name and drops ".exe", so names compare the way users write them.
+func NormName(name string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".exe")
+}
+
+// IsAgent reports whether name belongs to a coding agent, an app that hosts one, or a companion.
 func IsAgent(name string) bool {
-	norm := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), ".exe"))
-	return agentNames[norm]
-}
-
-// Fragile gets EcoQoS instead of suspend (Electron jank guard).
-var fragile = map[string]bool{
-	"slack": true, "discord": true, "spotify": true,
-}
-
-// Decide maps one proc to freeze/throttle/skip in normal Coma.
-func Decide(p Proc, deepComa bool) (Decision, string) {
-	name := strings.ToLower(strings.TrimSuffix(strings.ToLower(p.Name), ".exe"))
-	if p.PID <= 4 || p.IsSelf || p.IsAncestor {
-		return Skip, "protected lineage"
+	n := NormName(name)
+	if agentNames[n] {
+		return true
 	}
-	if p.OwnedBySystem {
-		return Skip, "system owned"
-	}
-	if strings.HasPrefix(strings.ToLower(p.ExePath), `c:\windows\`) {
-		return Skip, "windows core"
-	}
-	if agentNames[name] {
-		return Skip, "agent runtime"
-	}
-	if neverFreezeNames[name] {
-		return Skip, "never-freeze list"
-	}
-	if strings.TrimSpace(p.ExePath) == "" {
-		return Skip, "unknown path fail-safe"
-	}
-	if p.IsChild {
-		if deepComa {
-			return Throttle, "deep coma descendant throttled"
+	for _, f := range agentFamilies {
+		if strings.HasPrefix(n, f) {
+			return true
 		}
-		return Skip, "protected descendant"
 	}
-	if fragile[name] {
-		return Throttle, "fragile electron ecoqos"
-	}
-	return Freeze, "bloat"
+	return false
 }

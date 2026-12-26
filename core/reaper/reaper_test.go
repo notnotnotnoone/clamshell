@@ -1,105 +1,191 @@
 package reaper
 
 import (
+	"os/exec"
 	"testing"
 	"time"
+
+	"clamshell/core/freeze"
+	"clamshell/core/proc"
 )
 
-func TestReaperNormalAndDeepThresholds(t *testing.T) {
-	r := New()
-	t0 := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+const limit = 3 * time.Minute
 
-	candidates := []Candidate{
-		{PID: 1001, Name: "chrome.exe", IsChild: true},
-		{PID: 1002, Name: "node.exe", IsChild: true},
-		{PID: 1003, Name: "vite.exe", IsChild: true},
-		{PID: 1004, Name: "next", IsChild: true},
-		{PID: 1005, Name: "msedge.exe", IsChild: true},
-		{PID: 1006, Name: "chromium.exe", IsChild: true},
+var t0 = time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+
+func browser(pid, ppid int, args string) Candidate {
+	return Candidate{Info: proc.Info{PID: pid, PPID: ppid, Name: "chrome.exe", Created: uint64(pid), CmdLine: "chrome.exe " + args},
+		IsChild: true}
+}
+
+// run ticks every 30 seconds with whatever at returns and reports the root PIDs reaped at the end.
+func run(r *Reaper, start time.Time, total time.Duration, at func(d time.Duration) []Candidate) (last []Candidate) {
+	for d := time.Duration(0); d <= total; d += 30 * time.Second {
+		last = r.Tick(start.Add(d), at(d), limit)
 	}
+	return last
+}
 
-	// First tick at t0: none >= 180s.
-	if got := r.Tick(t0, candidates, 180*time.Second); len(got) != 0 {
-		t.Fatalf("t0: expected 0 zombies, got %v", got)
+func fixed(c ...Candidate) func(time.Duration) []Candidate {
+	return func(time.Duration) []Candidate { return c }
+}
+
+func TestReapsOnlyIdleOrphanedAutomationBrowsers(t *testing.T) {
+	with := func(c Candidate, f func(*Candidate)) Candidate { f(&c); return c }
+	cases := []struct {
+		name string
+		c    Candidate
+		want bool
+	}{
+		{"orphaned headless", browser(1000, 900, "--headless=new"), true},
+		{"orphaned headless outside our agents", with(browser(1000, 900, "--headless"), func(c *Candidate) { c.IsChild = false }), true},
+		{"orphaned pipe", browser(1000, 900, "--remote-debugging-pipe"), true},
+		{"orphaned random port", browser(1000, 900, "--remote-debugging-port=0"), true},
+		{"orphaned headless with a random port", browser(1000, 900, "--headless --remote-debugging-port=0"), true},
+		{"shared on a fixed port", browser(1000, 900, "--headless --remote-debugging-port=9222"), false},
+		{"driver of a thinking agent is alive", with(browser(1000, 900, "--headless"), func(c *Candidate) { c.ParentAlive = true }), false},
+		{"pipe with a live driver", with(browser(1000, 900, "--remote-debugging-pipe"), func(c *Candidate) { c.ParentAlive = true }), false},
+		{"user's browser", browser(1000, 900, "--profile-directory=Default"), false},
+		{"browser child process", browser(1000, 900, "--type=renderer --headless"), false},
+		{"node", with(browser(1000, 900, "--headless"), func(c *Candidate) { c.Name = "node.exe" }), false},
+		{"self", with(browser(1000, 900, "--headless"), func(c *Candidate) { c.IsSelf = true }), false},
+		{"ancestor", with(browser(1000, 900, "--headless"), func(c *Candidate) { c.IsAncestor = true }), false},
+		{"no identity", with(browser(1000, 900, "--headless"), func(c *Candidate) { c.Created = 0 }), false},
 	}
-
-	// At +59s under deep coma threshold (60s): still 0.
-	if got := r.Tick(t0.Add(59*time.Second), candidates, 60*time.Second); len(got) != 0 {
-		t.Fatalf("t0+59s: expected 0 zombies, got %v", got)
-	}
-
-	// At +60s under deep coma threshold (60s): all 6 selected.
-	if got := r.Tick(t0.Add(60*time.Second), candidates, 60*time.Second); len(got) != len(candidates) {
-		t.Fatalf("t0+60s deep: expected %d zombies, got %d", len(candidates), len(got))
-	}
-
-	// At +179s under normal threshold (180s): still 0.
-	if got := r.Tick(t0.Add(179*time.Second), candidates, 180*time.Second); len(got) != 0 {
-		t.Fatalf("t0+179s normal: expected 0 zombies, got %v", got)
-	}
-
-	// At +180s under normal threshold (180s): all 6 selected.
-	if got := r.Tick(t0.Add(180*time.Second), candidates, 180*time.Second); len(got) != len(candidates) {
-		t.Fatalf("t0+180s normal: expected %d zombies, got %d", len(candidates), len(got))
+	for _, c := range cases {
+		if got := run(New(), t0, limit-30*time.Second, fixed(c.c)); len(got) != 0 {
+			t.Errorf("%s: reaped before the threshold", c.name)
+		}
+		got := run(New(), t0, limit, fixed(c.c))
+		if (len(got) == 1) != c.want {
+			t.Errorf("%s: want reaped=%v, got %v", c.name, c.want, got)
+		}
 	}
 }
 
-func TestReaperPrunesExitedPIDs(t *testing.T) {
-	r := New()
-	t0 := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
-
-	c1 := Candidate{PID: 2001, Name: "chrome.exe", IsChild: true}
-	c2 := Candidate{PID: 2002, Name: "node.exe", IsChild: true}
-
-	if got := r.Tick(t0, []Candidate{c1, c2}, 60*time.Second); len(got) != 0 {
-		t.Fatalf("t0: expected 0, got %v", got)
+func TestActivityAnywhereInTheTreeKeepsItAlive(t *testing.T) {
+	root := browser(1000, 900, "--headless")
+	kid := browser(1001, 1000, "--type=renderer")
+	grown := func(perTick time.Duration) func(time.Duration) []Candidate {
+		return func(d time.Duration) []Candidate {
+			k := kid
+			k.CPU = time.Duration(d/(30*time.Second)) * perTick
+			return []Candidate{root, k}
+		}
 	}
-
-	// At t0+30s, c1 exited so only c2 is present -> c1 must be pruned.
-	if got := r.Tick(t0.Add(30*time.Second), []Candidate{c2}, 60*time.Second); len(got) != 0 {
-		t.Fatalf("t0+30s: expected 0, got %v", got)
+	if got := run(New(), t0, 2*limit, grown(500*time.Millisecond)); len(got) != 0 {
+		t.Errorf("a working renderer must keep the browser: %v", got)
 	}
-
-	// At t0+60s, PID 2001 reappears (e.g. PID reuse): its timer must have reset to t0+60s!
-	got := r.Tick(t0.Add(60*time.Second), []Candidate{c1, c2}, 60*time.Second)
-	if len(got) != 1 || got[0].PID != 2002 {
-		t.Fatalf("t0+60s: expected only PID 2002, got %v", got)
+	got := run(New(), t0, limit, grown(20*time.Millisecond))
+	if len(got) != 1 || got[0].PID != 1000 {
+		t.Errorf("idle timers must not keep it, and only the root is returned: %v", got)
 	}
-
-	// At t0+119s, c1 has only been alive 59s since reappearing.
-	got = r.Tick(t0.Add(119*time.Second), []Candidate{c1}, 60*time.Second)
-	if len(got) != 0 {
-		t.Fatalf("t0+119s: expected 0 (c1 only 59s since reappear), got %v", got)
+	churn := func(d time.Duration) []Candidate {
+		return []Candidate{root, browser(1001+int(d/(30*time.Second)), 1000, "--type=renderer")}
 	}
-
-	// At t0+120s, c1 reaches 60s.
-	got = r.Tick(t0.Add(120*time.Second), []Candidate{c1}, 60*time.Second)
-	if len(got) != 1 || got[0].PID != 2001 {
-		t.Fatalf("t0+120s: expected PID 2001, got %v", got)
+	if got := run(New(), t0, 2*limit, churn); len(got) != 0 {
+		t.Errorf("opening pages is activity: %v", got)
+	}
+	agent := Candidate{Info: proc.Info{PID: 1002, PPID: 1000, Name: "claude.exe", Created: 1002}}
+	if got := run(New(), t0, 2*limit, fixed(root, agent)); len(got) != 0 {
+		t.Errorf("a tree holding an agent must never be reaped: %v", got)
 	}
 }
 
-func TestReaperNeverSelectsNonCandidatesOrProtected(t *testing.T) {
-	r := &Reaper{} // also verify zero-value initialization
-	t0 := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+func TestSleepClockJumpAndPIDReuseRestartTheTimer(t *testing.T) {
+	c := browser(1000, 900, "--headless")
+	for _, jump := range []time.Duration{8 * time.Hour, -time.Hour} {
+		r := New()
+		run(r, t0, limit-30*time.Second, fixed(c))
+		if got := r.Tick(t0.Add(jump), fixed(c)(0), limit); len(got) != 0 {
+			t.Errorf("jump %v counted as idle time", jump)
+		}
+		if got := run(r, t0.Add(jump), limit, fixed(c)); len(got) != 1 {
+			t.Errorf("jump %v: should be reaped after a full threshold awake", jump)
+		}
+	}
+	r := New()
+	run(r, t0, limit-30*time.Second, fixed(c))
+	reused := c
+	reused.Created++
+	if got := r.Tick(t0.Add(limit), fixed(reused)(0), limit); len(got) != 0 {
+		t.Error("a new process with an old PID starts from zero")
+	}
+}
 
-	candidates := []Candidate{
-		{PID: 4, Name: "chrome.exe", IsChild: true},                    // system PID <= 4
-		{PID: 3001, Name: "chrome.exe", IsSelf: true, IsChild: true},   // IsSelf
-		{PID: 3002, Name: "node.exe", IsAncestor: true, IsChild: true}, // IsAncestor
-		{PID: 3003, Name: "chrome.exe", IsChild: false},                // not IsChild
-		{PID: 3004, Name: "pwsh.exe", IsChild: true},                   // non-reapable shell
-		{PID: 3005, Name: "claude.exe", IsChild: true},                 // agentName
-		{PID: 3006, Name: "antigravity.exe", IsChild: true},            // agentName
-		{PID: 3007, Name: "openclaw.exe", IsChild: true},               // agentName
-		{PID: 3008, Name: "T3 Code.exe", IsChild: true},                // agentName
-		{PID: 3009, Name: "coma.exe", IsChild: true},                   // agentName
-		{PID: 3010, Name: "discord.exe", IsChild: true},                // unrelated app
+func TestCandidates(t *testing.T) {
+	got := map[int]Candidate{}
+	for _, c := range Candidates([]proc.Info{
+		{PID: 10, Name: "explorer.exe", Created: 1},
+		{PID: 20, PPID: 10, Name: "wt.exe", Created: 2},
+		{PID: 30, PPID: 20, Name: "coma.exe", Created: 3},
+		{PID: 40, PPID: 10, Name: "claude.exe", Created: 4},
+		{PID: 50, PPID: 40, Name: "chrome.exe", Created: 5},
+		{PID: 60, PPID: 50, Name: "chrome.exe", Created: 2}, // older than PID 50, so its parent is gone
+	}, 30) {
+		got[c.PID] = c
+	}
+	if !got[30].IsSelf || !got[20].IsAncestor || got[30].IsAncestor {
+		t.Errorf("self or ancestor wrong: %+v", got)
+	}
+	if !got[50].IsChild || !got[50].ParentAlive || got[60].IsChild || got[60].ParentAlive {
+		t.Errorf("child or parent wrong: %+v %+v", got[50], got[60])
+	}
+}
+
+func TestKillTreeLabRat(t *testing.T) {
+	// cmd starts ping as its child, so both must die.
+	cmd := exec.Command("cmd.exe", "/c", "ping -n 60 127.0.0.1 & rem")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	defer func() { _ = cmd.Process.Kill() }()
+
+	var id, child freeze.ProcID
+	for deadline := time.Now().Add(5 * time.Second); child.PID == 0; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("lab rat never started its child")
+		}
+		procs, err := proc.List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range procs {
+			if p.PID == cmd.Process.Pid {
+				id = p.ID()
+			}
+			if p.PPID == cmd.Process.Pid && freeze.NormName(p.Name) == "ping" {
+				child = p.ID()
+			}
+		}
 	}
 
-	_ = r.Tick(t0, candidates, 60*time.Second)
-	got := r.Tick(t0.Add(300*time.Second), candidates, 60*time.Second)
-	if len(got) != 0 {
-		t.Fatalf("expected 0 protected/non-candidate PIDs, got %v", got)
+	wrong := id
+	wrong.Created++
+	if err := KillTree(wrong); err != nil || !freeze.Alive(id) {
+		t.Fatalf("a stale identity must kill nothing and report nothing: %v", err)
+	}
+	if err := KillTree(id); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("root survived")
+	}
+	for deadline := time.Now().Add(5 * time.Second); freeze.Alive(child); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("child survived")
+		}
+	}
+	if err := KillTree(id); err != nil {
+		t.Fatalf("killing a dead tree should be a no-op: %v", err)
+	}
+	for _, bad := range []freeze.ProcID{{PID: 4, Created: 1}, {PID: id.PID}} {
+		if KillTree(bad) == nil {
+			t.Errorf("must refuse %+v", bad)
+		}
 	}
 }
