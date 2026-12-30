@@ -7,7 +7,7 @@ func TestIsAgent(t *testing.T) {
 		"claude.exe", "CLAUDE.EXE", " codex ", "opencode.exe", "opencode-pty.exe", "Antigravity.exe", "openclaw.exe",
 		"T3 Code.exe", "t3-code.exe", "T3 Code (Beta).exe", "T3 Code (Nightly).exe", "Code.exe", "Code - Insiders.exe",
 		"Cursor.exe", "Windsurf.exe", "Zed.exe", "Kiro.exe", "Trae.exe", "droid.exe", "crush.exe", "coma.exe",
-		"agy.exe", "vibe.exe", "vibe-acp.exe",
+		"agy.exe", "vibe.exe", "vibe-acp.exe", "TokenShare.exe", "claude-agent-acp.exe",
 	}
 	for _, n := range yes {
 		if !IsAgent(n) {

@@ -21,11 +21,11 @@ var agentNames = map[string]bool{
 	"droid": true, "crush": true, "copilot": true, "cursor-agent": true, "kiro-cli": true,
 	"kiro-cli-chat": true, "grok": true, "qwen": true, "cline": true, "roo": true, "continue": true,
 	"auggie": true, "kilo": true, "kilocode": true, "openhands": true, "openclaw": true,
-	"agy": true, "vibe": true, "vibe-acp": true,
+	"agy": true, "vibe": true, "vibe-acp": true, "claude-agent-acp": true,
 
 	"antigravity": true, "cursor": true, "windsurf": true, "trae": true, "kiro": true, "zed": true,
 	"code": true, "code - insiders": true, "vscodium": true, "t3code": true, "t3-code": true,
-	"chatgpt": true,
+	"chatgpt": true, "tokenshare": true,
 
 	"opencode-pty": true, "studiomcp": true, "t3-resource-monitor": true, "sm-agent": true,
 	"telemetry_agent": true, "copilot-language-server": true,

@@ -23,7 +23,8 @@ import (
 //     app. Antigravity counts only while it writes to its conversations. The others count
 //     while open, because where they store theirs has not been verified.
 //   - Everything that merely hosts agents does not count by being open: T3 Code, VS Code, Zed,
-//     and the Claude and ChatGPT desktop apps. The agents they start are CLIs and count.
+//     TokenShare, and the Claude and ChatGPT desktop apps. The agents or sessions they run
+//     do count.
 //   - Always-on plumbing does not count: `opencode serve --service`, browser native
 //     hosts, MCP servers and Coma itself.
 func HasAgent(procs []Info) bool {
@@ -103,14 +104,18 @@ func unchangedSince(dir string, since time.Time) bool {
 
 var workingAgents = nameSet(`claude claude-code codex opencode opencode-cli gemini gemini-cli aider goose goosed
 	amp droid crush copilot cursor-agent kiro-cli kiro-cli-chat grok qwen cline roo auggie kilo kilocode openhands
-	openclaw agy vibe vibe-acp
+	openclaw agy vibe vibe-acp claude-agent-acp
 	antigravity cursor windsurf trae kiro`)
 
 var workingFamilies = []string{"antigravity ", "cursor ", "windsurf ", "trae ", "codex ", "opencode "}
 
 func isWorkingAgent(p Info) bool {
 	n := freeze.NormName(p.Name)
-	if !workingAgents[n] && !hasAnyPrefix(n, workingFamilies) && !isScriptAgent(p) {
+	if n == "tokenshare" || n == "tokenshare-connector" {
+		// The app and tray stay out of the way; only a borrowed chat's connector counts.
+		return isTokenShareConnector(p)
+	}
+	if !workingAgents[n] && !hasAnyPrefix(n, workingFamilies) && !isScriptAgent(p) && !isTokenShareConnector(p) {
 		return false
 	}
 	path := strings.ToLower(p.ExePath)
@@ -139,10 +144,27 @@ var agentPackages = []string{
 	`\@anthropic-ai\claude-code\`, `\@openai\codex\`, `\@google\gemini-cli\`, `\opencode-ai\`,
 	`\@sourcegraph\amp\`, `\@github\copilot\`, `\@qwen-code\qwen-code\`, `\@factory\cli\`,
 	`\@augmentcode\auggie\`, `\@kilocode\cli\`, `\@charmland\crush\`, `\node_modules\cline\`,
-	`\cursor-agent\`,
+	`\cursor-agent\`, `\@agentclientprotocol\claude-agent-acp\`,
 }
 
 var pythonAgents = nameSet(`aider aider-script.py aider-chat openhands`)
+
+// isTokenShareConnector matches the ACP process T3 Code starts for a chat through a
+// borrowed TokenShare plan. The app itself, and its tray and helper processes, do not count.
+func isTokenShareConnector(p Info) bool {
+	n := freeze.NormName(p.Name)
+	if n != "tokenshare" && n != "tokenshare-connector" && n != "node" && n != "bun" && n != "deno" {
+		return false
+	}
+	args := splitArgs(p.CmdLine)
+	for i, a := range args {
+		script := strings.ToLower(strings.ReplaceAll(a, "/", `\`))
+		if script == `dist-app\shim.cjs` || strings.HasSuffix(script, `\dist-app\shim.cjs`) {
+			return hasArg(args[i+1:], "--grant")
+		}
+	}
+	return false
+}
 
 // isScriptAgent looks only at the script being run, never at its arguments: an MCP server
 // or a build whose arguments mention an agent's folder is not that agent.

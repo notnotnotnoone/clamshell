@@ -104,7 +104,7 @@ In Coma Mode, Clamshell also:
 
 An agent that is open but only waiting for you still counts as running, because it cannot be told apart from one that is thinking. The exception is Antigravity, which counts for 30 minutes after its last conversation activity. Agents inside WSL are not detected.
 
-Agents are recognised by their command-line programs, including Claude Code, Codex, OpenCode, Gemini CLI, Aider and Goose, and by apps such as Cursor, Windsurf and Antigravity.
+Agents are recognised by their command-line programs, including Claude Code, Codex, OpenCode, Gemini CLI, Aider and Goose, and by apps such as Cursor, Windsurf and Antigravity. TokenShare is kept running in Coma, and a friend's TokenShare session or a borrowed chat through T3 Code counts as a running agent.
 
 If the last agent quits while the lid is shut, Coma ends after 5 minutes and the laptop may sleep.
 

@@ -116,7 +116,7 @@ func TestClassifySingleProcess(t *testing.T) {
 			gui(1000, shellPID, "steam.exe").at(`D:\Steam\steam.exe`),
 			gui(1000, shellPID, "game.exe").at(`D:\Epic Games\Game\game.exe`),
 		}},
-		{"agents", s, named("claude.exe", "T3 Code (Beta).exe", "T3 Code (Nightly).exe", "Antigravity.exe", "Cursor.exe", "Code.exe", "ChatGPT.exe")},
+		{"agents", s, named("claude.exe", "T3 Code (Beta).exe", "T3 Code (Nightly).exe", "Antigravity.exe", "Cursor.exe", "Code.exe", "ChatGPT.exe", "TokenShare.exe")},
 		{"terminals", s, named("warp.exe", "wezterm-gui.exe", "alacritty.exe", "Tabby.exe", "Hyper.exe", "WindowsTerminal.exe", "OpenConsole.exe")},
 		{"ides", s, named("idea64.exe", "pycharm64.exe", "devenv.exe", "RobloxStudioBeta.exe")},
 		{"network", s, named("LetsPRO.exe", "wireguard.exe", "tailscale-ipn.exe", "openvpn-gui.exe", "NordVPN.exe", "ProtonVPN.Client.exe",
@@ -318,6 +318,22 @@ func TestClassifyProtectsAgentTrees(t *testing.T) {
 	}
 }
 
+func TestClassifyProtectsTokenShare(t *testing.T) {
+	helper := `C:\Users\u\.tokenshare\tools\claude\0.120.1\node_modules\@agentclientprotocol\claude-agent-acp\dist\index.js`
+	procs := desktop(
+		gui(900, shellPID, "TokenShare.exe").at(`C:\Users\u\AppData\Local\Programs\TokenShare\TokenShare.exe`),
+		cli(901, 900, "node.exe").at(`C:\Program Files\nodejs\node.exe`).args(helper),
+		cli(902, 901, "claude.exe").at(`C:\Users\u\.tokenshare\tools\claude\0.120.1\node_modules\@anthropic-ai\claude-code\bin\claude.exe`),
+		gui(903, 900, "workerd.exe"),
+	)
+	got := decisions(procs, Rules{})
+	for _, pid := range []int{900, 901, 902, 903} {
+		if !got[pid].Protected() {
+			t.Errorf("%d %s must be protected as TokenShare work, got %s (%s)", pid, got[pid].Name, got[pid].Decision, got[pid].Why)
+		}
+	}
+}
+
 func TestClassifySkipsEverythingWithoutOwnSession(t *testing.T) {
 	for _, v := range Classify([]Info{gui(1000, 0, "chrome.exe")}, selfPID, Rules{}) {
 		if v.Decision != freeze.Skip {
@@ -348,6 +364,13 @@ func TestHasAgent(t *testing.T) {
 		{"vibe", cli(1, 0, "vibe.exe"), true},
 		{"vibe acp", cli(1, 0, "vibe-acp.exe"), true},
 		{"openclaw", cli(1, 0, "openclaw.exe"), true},
+		{"claude acp helper", cli(1, 0, "claude-agent-acp.exe"), true},
+		{"claude acp helper script", node(`C:\Users\u\.tokenshare\tools\claude\0.120.1\node_modules\@agentclientprotocol\claude-agent-acp\dist\index.js --serve`), true},
+		{"tokenshare alone", gui(1, 0, "TokenShare.exe"), false},
+		{"tokenshare tray and renderer", gui(1, 0, "TokenShare.exe").args(`--type=renderer --user-data-dir=C:\Users\u\AppData\Roaming\TokenShare`), false},
+		{"tokenshare cli command", cli(1, 0, "TokenShare.exe").args(`C:\Users\u\AppData\Local\Programs\TokenShare\resources\app\dist-app\cli.cjs doctor --json`), false},
+		{"tokenshare borrowed chat connector", gui(1, 0, "TokenShare.exe").at(`C:\Users\u\AppData\Local\Programs\TokenShare\TokenShare.exe`).args(`"C:\Users\u\AppData\Local\Programs\TokenShare\resources\app\dist-app\shim.cjs" --grant ts-from-abc`), true},
+		{"tokenshare connector run through node", node(`C:\Users\u\AppData\Local\Programs\TokenShare\resources\app\dist-app\shim.cjs --grant ts-from-abc`), true},
 		{"cursor", gui(1, 0, "Cursor.exe"), true},
 		{"t3 code alone", gui(1, 0, "T3 Code (Beta).exe"), false},
 		{"vs code alone", gui(1, 0, "Code.exe"), false},
