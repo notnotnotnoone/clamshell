@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -32,6 +33,7 @@ type laptop struct {
 	stuck                                int  // so many thaws fail and leave the session behind
 	background                           int
 	clock                                time.Time
+	logs                                 []string
 
 	host                      *Host
 	lid                       chan lid.Event
@@ -133,7 +135,7 @@ func newLaptop(t *testing.T) *laptop {
 			l.with(func() { l.background-- })
 		},
 		EnterResult: func(err error) { l.with(func() { l.results = append(l.results, err) }) },
-		Log:         func(string, ...any) {},
+		Log:         func(f string, a ...any) { l.with(func() { l.logs = append(l.logs, fmt.Sprintf(f, a...)) }) },
 		now:         func() time.Time { l.mu.Lock(); defer l.mu.Unlock(); return l.clock },
 		tick:        l.tick,
 	}
@@ -290,6 +292,69 @@ func TestStaysAwakeWhenItShould(t *testing.T) {
 			l.inComa(false, name)
 			l.slept()
 		})
+	}
+}
+
+// notEntering returns the log lines that explain why a shut lid did not enter Coma.
+func (l *laptop) notEntering() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []string
+	for _, s := range l.logs {
+		if strings.HasPrefix(s, "not entering Coma") {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func TestLogSaysWhyTheLidDidNothing(t *testing.T) {
+	for want, set := range map[string]func(*laptop){
+		"not entering Coma (lid-closed): plugged in":                                 func(l *laptop) { l.onAC = true },
+		"not entering Coma (lid-closed): external display attached":                  func(l *laptop) { l.external = true },
+		"not entering Coma (lid-closed): no agent seen":                              func(l *laptop) { l.agent = false },
+		"not entering Coma (lid-closed): battery at 10%, at or below critical (10%)": func(l *laptop) { l.pct = 10 },
+	} {
+		t.Run(want, func(t *testing.T) {
+			l := newLaptop(t)
+			set(l)
+			l.run(false)
+			l.settle()
+			l.shut()
+			l.inComa(false, want)
+			if got := l.notEntering(); fmt.Sprint(got) != fmt.Sprint([]string{want}) {
+				t.Fatalf("log = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestLogStaysQuietWhenTheLidWorks(t *testing.T) {
+	l := newLaptop(t).run(false)
+	l.pass(time.Minute)
+	l.shut()
+	l.inComa(true, "lid shut")
+	l.pass(time.Minute)
+	if got := l.notEntering(); len(got) != 0 {
+		t.Fatalf("log = %q, want nothing", got)
+	}
+}
+
+func TestLogSaysWhyAfterAHandThaw(t *testing.T) {
+	l := newLaptop(t).run(false)
+	l.settle()
+	l.shut()
+	l.thaw <- struct{}{}
+	l.settle()
+	l.with(func() { l.onAC = true })
+	l.lid <- lid.Event{Kind: lid.PowerSource}
+	l.settle()
+	l.with(func() { l.onAC = false })
+	l.lid <- lid.Event{Kind: lid.PowerSource}
+	l.settle()
+	want := []string{"not entering Coma (power): plugged in", "not entering Coma (power): thawed by hand, waits for the next close"}
+	if got := l.notEntering(); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("log = %q, want %q", got, want)
 	}
 }
 

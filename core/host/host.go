@@ -248,9 +248,25 @@ func (h *Host) step(trigger string) {
 		Trigger: trigger, Battery: pct, Critical: h.Settings().BatteryCritical,
 	}
 	d := h.policy.Step(in)
+	switch {
+	case !h.Auto():
+		d.NoEnter = "Auto is off"
+	case h.resting:
+		d.NoEnter = "resting until the lid moves, no agent was left"
+	case h.now().Before(h.quietUntil):
+		d.NoEnter = "Windows is signing out or shutting down"
+	case h.entering:
+		d.NoEnter = "already entering"
+	}
 	if !h.Auto() || h.resting || h.now().Before(h.quietUntil) {
 		d.Arm, d.Enter = false, false
 		d.Sleep = d.Sleep && in.InComa // a flat battery matters in any mode
+	}
+	// "event: lid-closed" alone cannot say why nothing happened, and host.log is what users send.
+	lidMatters := trigger == auto.TriggerLidClosed ||
+		(in.LidKnown && !in.LidOpen && (trigger == auto.TriggerPower || trigger == auto.TriggerDisplay))
+	if lidMatters && !d.Enter {
+		h.Log("not entering Coma (%s): %s", trigger, d.NoEnter)
 	}
 	if d.Thaw {
 		h.thaw(trigger)

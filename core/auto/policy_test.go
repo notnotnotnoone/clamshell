@@ -46,6 +46,10 @@ func TestPropertiesOverEveryInput(t *testing.T) {
 		words string
 		holds func(Input) bool
 	}{
+		{"a reason is given exactly when not entering", func(in Input) bool {
+			why := WhyNotEnter(in)
+			return ShouldEnter(in) == (why == "") && why != "policy said no"
+		}},
 		{"never enter with the lid open", func(in Input) bool { return implies(ShouldEnter(in), !in.LidOpen) }},
 		{"never enter when the lid state is unknown", func(in Input) bool { return implies(ShouldEnter(in), in.LidKnown) }},
 		{"never enter while plugged in", func(in Input) bool { return implies(ShouldEnter(in), !in.OnAC) }},

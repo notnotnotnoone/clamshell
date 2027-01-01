@@ -2,6 +2,8 @@
 // Windows lid action at "do nothing" while it might.
 package auto
 
+import "fmt"
+
 // Triggers name the event that caused an evaluation. Anything else, including
 // "", is a plain re-check of the current facts.
 const (
@@ -73,6 +75,42 @@ func ShouldEnter(in Input) bool {
 		!in.InComa && !in.HandThawed && !in.tooLow()
 }
 
+// WhyNotEnter says in a few words why ShouldEnter is false for in, for the
+// log. It is "" exactly when ShouldEnter is true.
+func WhyNotEnter(in Input) string {
+	switch {
+	case ShouldEnter(in):
+		return ""
+	case !in.LidKnown:
+		return "lid state unknown"
+	case in.LidOpen:
+		return "lid is open"
+	case in.Trigger == TriggerHandEnter || in.Trigger == TriggerHandThaw:
+		return "started by hand"
+	case in.Trigger == TriggerEnterFailed:
+		return "the last enter failed"
+	case in.Trigger == TriggerLidOpened || in.Trigger == TriggerUserBack:
+		return "user is back"
+	case in.InComa:
+		return "already in Coma"
+	case in.OnAC:
+		return "plugged in"
+	case in.ExternalDisplay:
+		return "external display attached"
+	case !in.AgentRunning:
+		return "no agent seen"
+	case in.HandThawed:
+		return "thawed by hand, waits for the next close"
+	case in.Battery < 0:
+		return "battery level unknown"
+	case in.Battery <= in.Critical:
+		return fmt.Sprintf("battery at %d%%, at or below critical (%d%%)", in.Battery, in.Critical)
+	case in.LowSeen:
+		return fmt.Sprintf("battery at %d%%, still recovering from critical", in.Battery)
+	}
+	return "policy said no" // unreachable while this list matches ShouldEnter
+}
+
 // ShouldThaw reports whether to leave Coma. Lid and display are judged by their
 // state, not only by the event, so a missed event cannot leave Coma stuck on.
 func ShouldThaw(in Input) bool {
@@ -108,6 +146,7 @@ func ShouldSleep(in Input) bool {
 // Armer.Sync, Enter, Sleep.
 type Decision struct {
 	Arm, Thaw, Enter, Sleep bool
+	NoEnter                 string // WhyNotEnter, when Enter is false
 }
 
 // Policy remembers what a single Input cannot show. The zero value is ready.
@@ -143,5 +182,6 @@ func (p *Policy) Step(in Input) Decision {
 
 	in.HandThawed, in.LowSeen = p.handThawed, p.low
 	in.LidExempt, in.DisplayExempt = p.lidExempt, p.displayExempt
-	return Decision{Arm: ShouldArm(in), Thaw: ShouldThaw(in), Enter: ShouldEnter(in), Sleep: ShouldSleep(in)}
+	return Decision{Arm: ShouldArm(in), Thaw: ShouldThaw(in), Enter: ShouldEnter(in), Sleep: ShouldSleep(in),
+		NoEnter: WhyNotEnter(in)}
 }
