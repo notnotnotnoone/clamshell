@@ -25,6 +25,8 @@ type Status struct {
 	Mode    string `json:"mode"` // normal | coma | deep-coma
 	Battery int    `json:"battery"`
 	Frozen  int    `json:"frozen"`
+	Slowed  int    `json:"slowed"`
+	CPUCap  int    `json:"cpuCap"` // percent, 100 when not capped
 	Hotspot string `json:"hotspot"` // ok | weak | missing | off | unknown
 	Why     string `json:"why"`
 }
@@ -37,6 +39,15 @@ func readStatus() Status {
 		pct = -1
 	}
 	st := buildStatus(f, active, pct, hotspotHealth(c), autoEnabled())
+	st.CPUCap = 100
+	if active {
+		switch f.Mode {
+		case session.ModeComa:
+			st.CPUCap = c.CPUComa
+		case session.ModeDeep:
+			st.CPUCap = c.CPUDeep
+		}
+	}
 	if !active && autoEnabled() && !autostart.HostRunning() {
 		st.Why = "awake; Auto is on but its helper is not running, run `coma on` to repair it"
 	}
@@ -44,7 +55,7 @@ func readStatus() Status {
 }
 
 func buildStatus(f state.File, active bool, battery int, hotspot string, auto bool) Status {
-	st := Status{Mode: "normal", Battery: battery, Hotspot: hotspot}
+	st := Status{Mode: "normal", Battery: battery, Hotspot: hotspot, CPUCap: 100}
 	switch {
 	case !active && auto:
 		st.Why = "awake; Auto is on, closing the lid on battery enters Coma while an agent runs"
@@ -53,6 +64,7 @@ func buildStatus(f state.File, active bool, battery int, hotspot string, auto bo
 	default:
 		st.Mode = f.Mode
 		st.Frozen = len(f.Frozen)
+		st.Slowed = len(f.Throttled)
 		st.Why = fmt.Sprintf("in Coma%s: %d apps frozen, %d slowed", since(f.At), len(f.Frozen), len(f.Throttled))
 		if f.Mode == session.ModeDeep {
 			st.Why = "low battery: text-only work, close browsers within 60s or they are ended"
@@ -106,7 +118,11 @@ func cmdStatus(out io.Writer, jsonOut bool) int {
 	if st.Battery >= 0 {
 		battery = fmt.Sprintf("%d%%", st.Battery)
 	}
-	fmt.Fprintf(out, "mode     %s\nbattery  %s\nfrozen   %d\nhotspot  %s\n%s\n", st.Mode, battery, st.Frozen, hotspot, st.Why)
+	fmt.Fprintf(out, "mode     %s\nbattery  %s\nfrozen   %d\nhotspot  %s\n", st.Mode, battery, st.Frozen, hotspot)
+	if st.CPUCap > 0 && st.CPUCap < 100 {
+		fmt.Fprintf(out, "cpu      capped at %d%% (%d slowed)\n", st.CPUCap, st.Slowed)
+	}
+	fmt.Fprintln(out, st.Why)
 	return 0
 }
 

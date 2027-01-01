@@ -14,6 +14,8 @@ type StatusSnapshot struct {
 	// BatteryCritical is the percentage at which Coma no longer starts.
 	BatteryCritical int
 	Frozen          int
+	Slowed          int
+	CPUCap          int    // percent; 100 when the CPU is not capped
 	Hotspot         string // ok | weak | missing | off | unknown
 	Why             string
 	// Auto: closing the lid on battery enters Coma while an agent is running.
@@ -186,13 +188,13 @@ func (d *DemoBackend) Status() StatusSnapshot {
 func (d *DemoBackend) modeStatus() StatusSnapshot {
 	switch d.mode {
 	case "deep-coma":
-		return StatusSnapshot{Mode: "deep-coma", Battery: 16, BatteryLife: "52m", Frozen: 14, Hotspot: "weak", Why: "deep-coma: light browser only, close in 60s or reaped"}
+		return StatusSnapshot{Mode: "deep-coma", Battery: 16, BatteryLife: "52m", Frozen: 14, Slowed: 46, CPUCap: 15, Hotspot: "weak", Why: "deep-coma: light browser only, close in 60s or reaped"}
 	case "critical":
-		return StatusSnapshot{Mode: "critical", Battery: 9, BatteryLife: "24m", Frozen: 14, Hotspot: "missing", Why: "battery critical: preparing clean hibernate"}
+		return StatusSnapshot{Mode: "critical", Battery: 9, BatteryLife: "24m", Frozen: 14, Slowed: 46, CPUCap: 15, Hotspot: "missing", Why: "battery critical: preparing clean hibernate"}
 	case "normal":
-		return StatusSnapshot{Mode: "normal", Battery: 84, BatteryLife: "4h 18m", Frozen: 0, Hotspot: "ok", Why: "standby — lid open"}
+		return StatusSnapshot{Mode: "normal", Battery: 84, BatteryLife: "4h 18m", Frozen: 0, Slowed: 0, CPUCap: 100, Hotspot: "ok", Why: "standby — lid open"}
 	default:
-		return StatusSnapshot{Mode: "coma", Battery: 78, BatteryLife: "5h 05m", Frozen: 14, Hotspot: "ok", Why: "coma active (demo)"}
+		return StatusSnapshot{Mode: "coma", Battery: 78, BatteryLife: "5h 05m", Frozen: 14, Slowed: 55, CPUCap: 25, Hotspot: "ok", Why: "coma active (demo)"}
 	}
 }
 

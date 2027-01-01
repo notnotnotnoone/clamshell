@@ -53,6 +53,15 @@ func TestAutoIsThePrimaryAction(t *testing.T) {
 	}
 }
 
+func TestComaShowsItsCPUCap(t *testing.T) {
+	m := open(t, newFake("coma"), 80, 24)
+	wantText(t, m, "CPU capped at 25%", "55 apps slowed")
+	normal := open(t, newFake("normal"), 80, 24)
+	if strings.Contains(text(normal), "CPU capped") {
+		t.Fatalf("normal mode claims a CPU cap:\n%s", text(normal))
+	}
+}
+
 func TestHotspotStatusTellsWhenItCanHotswap(t *testing.T) {
 	for state, want := range map[string]string{
 		"ok":      "Hotspot in range — ready to switch networks.",

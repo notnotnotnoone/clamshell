@@ -278,6 +278,13 @@ func (m Model) comaLines(w, rows int) []HeroLine {
 		if lid && level < 3 {
 			last = append(last, textLines("note", "You can close the lid. Opening it wakes everything.", w)...)
 		}
+		if m.status.CPUCap > 0 && m.status.CPUCap < 100 {
+			cpu := fmt.Sprintf("CPU capped at %d%%", m.status.CPUCap)
+			if m.status.Slowed > 0 {
+				cpu += fmt.Sprintf(" · %d apps slowed", m.status.Slowed)
+			}
+			last = append(last, textLines("note", cpu+".", w)...)
+		}
 		if m.errMsg != "" {
 			last = m.errorLines(w, 4-min(level, 2))
 		}

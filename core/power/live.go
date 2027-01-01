@@ -90,7 +90,7 @@ func Delete(guid string) error { return live.delete(guid) }
 // The error is ErrCannotStayAwake when the plan must not be used for Coma.
 func TuneComa(guid string, cpuMax int) error { return live.tuneComa(guid, cpuMax) }
 
-// SetCPUMax caps the CPU of a Coma plan on battery, clamped to 5..100. It refuses any other plan.
+// SetCPUMax caps the CPU of a Coma plan, plugged in and on battery, clamped to 5..100. It refuses any other plan.
 func SetCPUMax(guid string, cpuMax int) error { return live.setCPUMax(guid, cpuMax) }
 
 // LidAction returns what closing the lid does under a plan, plugged in and on battery.
@@ -262,7 +262,8 @@ func (m manager) tuneComa(guid string, cpuMax int) error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrCannotStayAwake, err)
 	}
-	_ = m.sys.write(guid, boostMode, onDC, 0)      // missing on some CPUs
+	_ = m.sys.write(guid, boostMode, onAC, 0)      // missing on some CPUs
+	_ = m.sys.write(guid, boostMode, onDC, 0)
 	_ = m.sys.write(guid, unattendedIdle, onDC, 0) // hidden, so not guaranteed to exist
 	awake := errors.Join(
 		m.sys.write(guid, standbyIdle, onDC, 0), // never
@@ -291,12 +292,14 @@ func (m manager) capCPU(guid string, cpuMax int) error {
 	limit := uint32(min(max(cpuMax, 5), 100))
 	var result error
 	for class, c := range cpuClasses {
-		var minErr error
-		if low, err := m.sys.read(guid, c.min, onDC); err == nil && low > limit {
-			minErr = m.sys.write(guid, c.min, onDC, limit)
+		var errs []error
+		for _, src := range []source{onAC, onDC} {
+			if low, err := m.sys.read(guid, c.min, src); err == nil && low > limit {
+				errs = append(errs, m.sys.write(guid, c.min, src, limit))
+			}
+			errs = append(errs, m.sys.write(guid, c.max, src, limit))
 		}
-		err := errors.Join(minErr, m.sys.write(guid, c.max, onDC, limit))
-		if class == 0 { // the other classes do not exist on every Windows version
+		if err := errors.Join(errs...); class == 0 { // the other classes do not exist on every Windows version
 			result = err
 		}
 	}

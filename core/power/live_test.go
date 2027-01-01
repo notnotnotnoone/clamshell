@@ -340,6 +340,7 @@ func TestTuneComaCannotStayAwake(t *testing.T) {
 		{"lid plugged in", key{comaGUID, lidAction, onAC}, false},
 		{"screen", key{comaGUID, videoIdle, onDC}, false},
 		{"cpu", key{comaGUID, cpuClasses[0].max, onDC}, false},
+		{"cpu plugged in", key{comaGUID, cpuClasses[0].max, onAC}, false},
 	} {
 		f := newFake(balancedGUID, balanced, coma)
 		f.noWrite = map[key]bool{c.k: true}
@@ -357,11 +358,13 @@ func TestTuneComaCannotStayAwake(t *testing.T) {
 func TestTuneComa(t *testing.T) {
 	f := newFake(balancedGUID, balanced, coma)
 	f.values[key{comaGUID, cpuClasses[0].min, onDC}] = 50
+	f.values[key{comaGUID, cpuClasses[0].min, onAC}] = 50
 	f.values[key{comaGUID, cpuClasses[1].min, onDC}] = 5
 	f.values[key{comaGUID, standbyIdle, onDC}] = 900
 	f.values[key{comaGUID, standbyIdle, onAC}] = 900
 	f.values[key{comaGUID, lidAction, onAC}] = 1
 	f.values[key{comaGUID, lidAction, onDC}] = 1
+	f.values[key{comaGUID, boostMode, onAC}] = 2
 	f.values[key{comaGUID, boostMode, onDC}] = 2
 	f.values[key{comaGUID, unattendedIdle, onDC}] = 120
 	if err := f.manager().tuneComa(comaGUID, 25); err != nil {
@@ -379,11 +382,16 @@ func TestTuneComa(t *testing.T) {
 		{"monitor dc", videoIdle, onDC, 60},
 		{"lid ac", lidAction, onAC, 0},
 		{"lid dc", lidAction, onDC, 0},
+		{"boost ac", boostMode, onAC, 0},
 		{"boost dc", boostMode, onDC, 0},
-		{"max class 0", cpuClasses[0].max, onDC, 25},
-		{"max class 1", cpuClasses[1].max, onDC, 25},
-		{"max class 2", cpuClasses[2].max, onDC, 25},
-		{"min lowered to max", cpuClasses[0].min, onDC, 25},
+		{"max class 0 ac", cpuClasses[0].max, onAC, 25},
+		{"max class 0 dc", cpuClasses[0].max, onDC, 25},
+		{"max class 1 ac", cpuClasses[1].max, onAC, 25},
+		{"max class 1 dc", cpuClasses[1].max, onDC, 25},
+		{"max class 2 ac", cpuClasses[2].max, onAC, 25},
+		{"max class 2 dc", cpuClasses[2].max, onDC, 25},
+		{"min lowered to max ac", cpuClasses[0].min, onAC, 25},
+		{"min lowered to max dc", cpuClasses[0].min, onDC, 25},
 		{"min already low", cpuClasses[1].min, onDC, 5},
 	} {
 		if got := f.values[key{comaGUID, c.s, c.src}]; got != c.want {
@@ -427,8 +435,11 @@ func TestSetCPUMax(t *testing.T) {
 		if err := f.manager().setCPUMax(comaGUID, in); err != nil {
 			t.Fatal(err)
 		}
+		if got := f.values[key{comaGUID, cpuClasses[0].max, onAC}]; got != want {
+			t.Errorf("SetCPUMax(%d) wrote %d plugged in", in, got)
+		}
 		if got := f.values[key{comaGUID, cpuClasses[0].max, onDC}]; got != want {
-			t.Errorf("SetCPUMax(%d) wrote %d", in, got)
+			t.Errorf("SetCPUMax(%d) wrote %d on battery", in, got)
 		}
 		if slices.Contains(f.mutations, "activate "+comaGUID) {
 			t.Error("an inactive plan was activated")

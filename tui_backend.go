@@ -47,6 +47,8 @@ func (prodTUIBackend) Status() tui.StatusSnapshot {
 		Battery:         st.Battery,
 		BatteryCritical: loadConfig().BatteryCritical,
 		Frozen:          st.Frozen,
+		Slowed:          st.Slowed,
+		CPUCap:          st.CPUCap,
 		Hotspot:         st.Hotspot,
 		Why:             st.Why,
 		Auto:            autoWorks(),
