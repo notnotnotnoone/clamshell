@@ -119,6 +119,12 @@ func Quick() (percent int, onAC bool, ok bool) {
 	return s.quick()
 }
 
+// Saver reports whether Windows Energy Saver / Battery Saver is active.
+func Saver() bool {
+	s, err := powerStatus()
+	return err == nil && s.SystemStatusFlag != 0
+}
+
 func (s sysPowerStatus) quick() (percent int, onAC bool, ok bool) {
 	if s.noBattery() {
 		return 100, true, false

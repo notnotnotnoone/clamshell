@@ -15,12 +15,13 @@ import (
 )
 
 const (
-	tickEvery     = 5 * time.Second
-	agentsFresh   = 15 * time.Second // listing processes costs too much to do on every tick
-	healEvery     = time.Minute
-	noAgentGrace  = 5 * time.Minute // agents restart themselves, so one missing look proves nothing
-	endingPause   = time.Minute     // another app can cancel a shutdown, so the host stays but sits still
-	deepRecoverPc = 3               // a gauge hovering at the threshold must not flap
+	tickEvery       = 5 * time.Second
+	agentsFresh     = 15 * time.Second // listing processes costs too much to do on every tick
+	healEvery       = time.Minute
+	noAgentGrace    = 5 * time.Minute // agents restart themselves, so one missing look proves nothing
+	endingPause     = time.Minute     // another app can cancel a shutdown, so the host stays but sits still
+	deepRecoverPc   = 3               // a gauge hovering at the threshold must not flap
+	displayGuardPct = 5               // get the display hold in place before Windows hits Energy Saver
 )
 
 // Session is core/session.Engine.
@@ -65,7 +66,9 @@ type Host struct {
 	External       func() bool
 	Agents         func() (bool, error)
 	KeepAwake      func(on bool)
-	RecoverOnLogin func(on bool) // cover a reboot while in Coma
+	KeepDisplay    func(on bool) error // optional: hold the display on at low battery on Modern Standby
+	Saver          func() bool         // optional: Windows Energy Saver / Battery Saver is active
+	RecoverOnLogin func(on bool)       // cover a reboot while in Coma
 	PowerDown      func(critical bool, lidAction uint32)
 	Background     func(ctx context.Context, offline bool, deep func() bool) // hotspot and reaper, until ctx ends
 	EnterResult    func(err error)                                           // answers the requests taken so far
@@ -91,6 +94,7 @@ type Host struct {
 	noAgentSince time.Time
 	healedAt     time.Time
 	quietUntil   time.Time
+	displayOn    bool
 }
 
 type enterDone struct {
@@ -350,6 +354,7 @@ func (h *Host) finishEnter(done enterDone) {
 	}
 	if done.err != nil {
 		h.Log("enter failed: %v", done.err)
+		h.clearDisplay()
 		h.KeepAwake(false)
 		h.EnterResult(done.err)
 		if errors.Is(done.err, session.ErrIncomplete) {
@@ -394,6 +399,7 @@ func (h *Host) thaw(why string) {
 	h.Log("thawing (%s)", why)
 	rep, err := h.Session.Thaw()
 	h.inComa = false
+	h.clearDisplay()
 	h.KeepAwake(false)
 	for _, w := range rep.Warnings {
 		h.Log("warning: %s", w)
@@ -408,7 +414,45 @@ func (h *Host) thaw(why string) {
 	h.Log("thawed: %d resumed, %d back to full speed", rep.Frozen, rep.Throttled)
 }
 
+// syncDisplay holds the display on only when Windows is about to move a Modern Standby laptop on
+// battery into restricted standby. Above the Energy Saver threshold the system request alone keeps
+// Coma working with the display off, which is the low-power mode Coma is meant to provide.
+func (h *Host) syncDisplay() {
+	if h.KeepDisplay == nil {
+		return
+	}
+	want := false
+	if h.inComa && !h.entering {
+		pct, onAC, ok := h.Battery()
+		saver := h.Saver != nil && h.Saver()
+		want = ok && !onAC && (saver || (pct >= 0 && pct <= h.Settings().BatteryDeep+displayGuardPct))
+	}
+	if want == h.displayOn {
+		return
+	}
+	if err := h.KeepDisplay(want); err != nil {
+		h.Log("keep display=%v: %v", want, err)
+		return
+	}
+	h.displayOn = want
+	if want {
+		h.Log("holding display on: Windows saver or low battery")
+	} else {
+		h.Log("released the display hold")
+	}
+}
+
+func (h *Host) clearDisplay() {
+	if h.displayOn && h.KeepDisplay != nil {
+		if err := h.KeepDisplay(false); err != nil {
+			h.Log("keep display=false: %v", err)
+		}
+	}
+	h.displayOn = false
+}
+
 func (h *Host) followBattery() {
+	defer h.syncDisplay()
 	s := h.Settings()
 	pct, onAC, ok := h.Battery()
 	if !ok {

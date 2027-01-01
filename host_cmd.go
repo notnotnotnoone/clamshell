@@ -90,6 +90,8 @@ func cmdHost() int {
 				logf("keep awake=%v: %v", on, err)
 			}
 		},
+		KeepDisplay: func(on bool) error { return awake.SetDisplay(on) },
+		Saver:       batt.Saver,
 		RecoverOnLogin: func(on bool) {
 			if err := setRecoverOnLogin(exe, on); err != nil {
 				logf("thaw at next login=%v: %v", on, err)

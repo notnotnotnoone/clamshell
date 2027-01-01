@@ -23,6 +23,7 @@ type laptop struct {
 	lidOpen, onAC, external, agent, auto bool
 	pct                                  int
 	coma, deep, awake, recover, held     bool
+	saver, display                       bool
 	enterErr                             error
 	enterGate                            chan struct{} // when set, Enter waits for it
 	enters, thaws                        int
@@ -125,6 +126,8 @@ func newLaptop(t *testing.T) *laptop {
 		External:       get(&l.external),
 		Agents:         func() (bool, error) { return get(&l.agent)(), nil },
 		KeepAwake:      func(on bool) { l.with(func() { l.awake = on }) },
+		KeepDisplay:    func(on bool) error { l.with(func() { l.display = on }); return nil },
+		Saver:          get(&l.saver),
 		RecoverOnLogin: func(on bool) { l.with(func() { l.recover = on }) },
 		PowerDown: func(critical bool, action uint32) {
 			l.with(func() { l.sleeps = append(l.sleeps, fmt.Sprintf("critical=%v action=%d", critical, action)) })
@@ -544,7 +547,52 @@ func TestAwakeRequest(t *testing.T) {
 		if err := a.Set(on); err != nil {
 			t.Fatal(err)
 		}
+		if on {
+			if err := a.SetDisplay(true); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.SetDisplay(false); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
+}
+
+func TestHoldsDisplayOnlyWhenWindowsSaverWouldSuspend(t *testing.T) {
+	l := newLaptop(t)
+	l.pct = 40
+	l.run(false)
+	l.shut()
+	l.inComa(true, "normal coma")
+	if got := l.displayHeld(); got {
+		t.Fatal("display held at 40% without energy saver")
+	}
+	l.with(func() { l.pct = 20 })
+	l.pass(tickEvery)
+	if got := l.displayHeld(); !got {
+		t.Fatal("display not held at deep Coma battery level")
+	}
+	l.with(func() { l.pct = 80 })
+	l.pass(tickEvery)
+	if got := l.displayHeld(); got {
+		t.Fatal("display still held after battery recovered")
+	}
+	l.with(func() { l.saver = true })
+	l.pass(tickEvery)
+	if got := l.displayHeld(); !got {
+		t.Fatal("display not held while energy saver is on")
+	}
+	l.open()
+	l.inComa(false, "lid open")
+	if got := l.displayHeld(); got {
+		t.Fatal("display still held after thaw")
+	}
+}
+
+func (l *laptop) displayHeld() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.display
 }
 
 // The bug that made Coma come back: a signal sent before a thaw arrives after it.
