@@ -189,6 +189,8 @@ func (m Model) detailLines(w int) []HeroLine {
 		add("proc", agent+". The laptop will sleep.")
 	}
 	switch m.status.Hotspot {
+	case "ok":
+		add("note", "Hotspot in range — ready to switch networks.")
 	case "weak":
 		add("note", "Your hotspot signal is weak.")
 	case "missing":

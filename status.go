@@ -69,7 +69,8 @@ func since(at string) string {
 	return " since " + t.Local().Format("15:04")
 }
 
-// hotspotHealth answers from what Windows already knows, because agents ask after every task.
+// hotspotHealth answers from what Windows already knows, but before saying "missing" it asks for a fresh
+// scan: the cached list lags behind a hotspot that just came into range.
 func hotspotHealth(c Config) string {
 	if c.HotspotName == "" {
 		return "off"
@@ -78,11 +79,14 @@ func hotspotHealth(c Config) string {
 	if err != nil && !errors.Is(err, netx.ErrNoWiFi) {
 		return "unknown"
 	}
-	names, err := netx.ScanVisible()
-	if err != nil && !errors.Is(err, netx.ErrNoWiFi) && !netx.SameSSID(ssid, c.HotspotName) {
-		return "unknown"
+	if netx.SameSSID(ssid, c.HotspotName) {
+		return hotspot.Health(c.HotspotName, ssid, pct, false, c.WeakDbm)
 	}
-	return hotspot.Health(c.HotspotName, ssid, pct, netx.ContainsSSID(names, c.HotspotName), c.WeakDbm)
+	visible, err := netx.Visible(c.HotspotName)
+	if err != nil && !errors.Is(err, netx.ErrNoWiFi) {
+		return "unknown" // notably ErrLocationDenied: not knowing is not the same as missing
+	}
+	return hotspot.Health(c.HotspotName, ssid, pct, visible, c.WeakDbm)
 }
 
 func cmdStatus(out io.Writer, jsonOut bool) int {

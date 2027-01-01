@@ -111,6 +111,12 @@ func (prodTUIBackend) InspectVitals(dryRun bool) tui.VitalsSnapshot {
 		})
 	}
 	found := netx.ContainsSSID(visibleNames, cfg.HotspotName)
+	if !found && cfg.HotspotName != "" {
+		// The cached list may not include a hotspot that just came into range.
+		if ok, err := netx.Visible(cfg.HotspotName); err == nil {
+			found = ok
+		}
+	}
 	pingMS, connected := netx.PingMS(500 * time.Millisecond)
 
 	discStatus := "not configured"

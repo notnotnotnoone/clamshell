@@ -53,6 +53,18 @@ func TestAutoIsThePrimaryAction(t *testing.T) {
 	}
 }
 
+func TestHotspotStatusTellsWhenItCanHotswap(t *testing.T) {
+	for state, want := range map[string]string{
+		"ok":      "Hotspot in range — ready to switch networks.",
+		"weak":    "Your hotspot signal is weak.",
+		"missing": "Your hotspot is not in range.",
+	} {
+		m := open(t, newFake("auto"), 80, 24).(Model)
+		m.status.Hotspot = state
+		wantText(t, m, want)
+	}
+}
+
 func TestAutoScreenSaysWhatClosingTheLidDoes(t *testing.T) {
 	f := newFake("auto")
 	f.noAgent = true
